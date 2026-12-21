@@ -1,0 +1,102 @@
+import SwiftUI
+enum Theme {
+    enum Animation {
+        static let pageSwitch: TimeInterval = 0.16
+    }
+    enum Spacing {
+        static let xxs: CGFloat = 2
+        static let xs: CGFloat = 4
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 8
+        static let lg: CGFloat = 10
+        static let xl: CGFloat = 12
+        static let xxl: CGFloat = 20
+    }
+    enum Radius {
+        static let window: CGFloat = 20
+        static let card: CGFloat = 10
+        static let noteCheckbox: CGFloat = 4
+    }
+    enum Size {
+        static let noteWindowWidth: CGFloat = 440
+        static let noteWindowHeight: CGFloat = 360
+        static let noteWindowMinimumWidth: CGFloat = 360
+        static let noteWindowMinimumHeight: CGFloat = 180
+        static let noteToolbarHeight: CGFloat = 48
+        static let noteGlassButton: CGFloat = 24
+        static let noteEmojiFont: CGFloat = 14.4
+        // Keep a generous hit target even though the emoji itself is small.
+        static let noteEmojiMarker: CGFloat = 32
+        static let noteDot: CGFloat = 5
+        static let noteDotSelected: CGFloat = 8
+        static let noteToolbarTitleInset: CGFloat = 80
+    }
+    enum Colors {
+        static let panelScrim = adaptive(dark: .black.opacity(0.40), light: .white.opacity(0.55))
+        static let separator = adaptive(dark: .white.opacity(0.10), light: .black.opacity(0.12))
+        static let controlSurface = adaptive(dark: .white.opacity(0.10), light: .black.opacity(0.08))
+        static let border = adaptive(dark: .white.opacity(0.20), light: .black.opacity(0.18))
+        static let textSecondary = adaptive(dark: .white.opacity(0.60), light: .black.opacity(0.62))
+        static let textTertiary = adaptive(dark: .white.opacity(0.40), light: .black.opacity(0.42))
+        static func noteTintAccent(_ tint: NoteTint) -> Color {
+            adaptive(dark: darkNoteTint(tint), light: lightNoteTint(tint))
+        }
+
+        static func noteTintWash(_ tint: NoteTint) -> Color {
+            adaptive(dark: darkNoteTint(tint).opacity(0.24), light: lightNoteTint(tint).opacity(0.16))
+        }
+
+        // Lined Paper's untinted page, rules and margin: Clackety Clack's paper stops, opaque in both appearances.
+        static let notePaperBackground = adaptive(
+            dark: Color(.sRGB, red: 41 / 255, green: 41 / 255, blue: 41 / 255),
+            light: Color(.sRGB, red: 1, green: 1, blue: 1))
+        static let notePaperRule = adaptive(
+            dark: Color(.sRGB, red: 67 / 255, green: 67 / 255, blue: 67 / 255),
+            light: Color(.sRGB, red: 187 / 255, green: 221 / 255, blue: 248 / 255))
+        static let notePaperMargin = adaptive(
+            dark: Color(.sRGB, red: 92 / 255, green: 69 / 255, blue: 76 / 255),
+            light: Color(.sRGB, red: 239 / 255, green: 165 / 255, blue: 171 / 255))
+        static let notePaperTintedRule = adaptive(dark: .white.opacity(0.14), light: .black.opacity(0.12))
+        static func notePaperTintedMargin(_ tint: NoteTint) -> Color {
+            adaptive(dark: darkNoteTint(tint).opacity(0.55), light: lightNoteTint(tint).opacity(0.55))
+        }
+
+        private static func darkNoteTint(_ tint: NoteTint) -> Color {
+            switch tint {
+            case .red: Color(red: 1.00, green: 0.42, blue: 0.42)
+            case .orange: Color(red: 1.00, green: 0.62, blue: 0.31)
+            case .yellow: Color(red: 1.00, green: 0.83, blue: 0.35)
+            case .green: Color(red: 0.45, green: 0.83, blue: 0.47)
+            case .mint: Color(red: 0.36, green: 0.85, blue: 0.78)
+            case .blue: Color(red: 0.40, green: 0.68, blue: 1.00)
+            case .purple: Color(red: 0.70, green: 0.55, blue: 1.00)
+            case .pink: Color(red: 1.00, green: 0.51, blue: 0.72)
+            case .graphite: Color(red: 0.62, green: 0.65, blue: 0.70)
+            }
+        }
+
+        private static func lightNoteTint(_ tint: NoteTint) -> Color {
+            switch tint {
+            case .red: Color(red: 0.85, green: 0.22, blue: 0.24)
+            case .orange: Color(red: 0.85, green: 0.45, blue: 0.09)
+            case .yellow: Color(red: 0.76, green: 0.58, blue: 0.05)
+            case .green: Color(red: 0.20, green: 0.60, blue: 0.27)
+            case .mint: Color(red: 0.10, green: 0.60, blue: 0.55)
+            case .blue: Color(red: 0.11, green: 0.44, blue: 0.85)
+            case .purple: Color(red: 0.47, green: 0.31, blue: 0.85)
+            case .pink: Color(red: 0.83, green: 0.26, blue: 0.50)
+            case .graphite: Color(red: 0.36, green: 0.39, blue: 0.44)
+            }
+        }
+
+        static let brand = Color(red: 0.525, green: 0.231, blue: 1.0)
+
+        private static func adaptive(dark: Color, light: Color) -> Color {
+            Color(nsColor: NSColor(name: nil) { NSColor($0.isDark ? dark : light) })
+        }
+    }
+}
+
+extension NSAppearance {
+    var isDark: Bool { bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+}

@@ -1,0 +1,32 @@
+name: Jotter
+options:
+  deploymentTarget:
+    macOS: "26.0"
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: Q9MD524YL5
+targets:
+  Jotter:
+    type: application
+    platform: macOS
+    sources: [Shared, Mac]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.jotter
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Developer ID Application"
+  JotterMobile:
+    type: application
+    platform: iOS
+    sources: [Shared, iOS]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.jotter.ios
+        INFOPLIST_FILE: iOS/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"

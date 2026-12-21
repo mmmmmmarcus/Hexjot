@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+swiftc -swift-version 6 Shared/Note{Engine,Store,SyncDocument,FolderDocument,FolderIO,PaperRules}.swift Mac/NoteSwipeNavigation.swift Tools/note-test.swift -o build/note-test
+build/note-test
+swiftc -swift-version 6 Shared/*.swift Shared/Calculator/*.swift iOS/Note{InputRules,SwitchMotion}.swift Tools/note-ios-test.swift -o build/ios-test
+build/ios-test
+swiftc -swift-version 6 Mac/{Theme,NoteMarkdownEditor,NoteSwipeNavigation}.swift Shared/Note{Engine,PaperRules}.swift Shared/Calculator/*.swift Shared/{CalcCurrency,CurrencyData.generated}.swift Tools/note-editor-test.swift -o build/editor-test
+build/editor-test

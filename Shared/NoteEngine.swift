@@ -62,21 +62,31 @@ enum NoteBackgroundStyle: String, CaseIterable, Sendable {
     }
 }
 
+/// One Note: an optional Emoji, a one-line title and a Markdown body, each stored separately.
 struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
+    /// A single Emoji grapheme, or nil when the Note has none.
+    var emoji: String?
+    /// One line of plain text. Empty until the user names the Note.
+    var title: String
+    /// The Markdown body. The title is not part of it.
     var content: String
     let createdAt: Date
     /// Any user modification, a tint change included — the timestamp sync resolves conflicts with.
     var updatedAt: Date
-    /// Text edits only. Recoloring a Note must not move it in the list, so order tracks this instead.
+    /// Title and body edits only. Recoloring a Note or changing its Emoji must not move it in the
+    /// list, so order tracks this instead.
     var contentUpdatedAt: Date
     var tint: NoteTint?
 
     init(
-        id: UUID = UUID(), content: String = "", createdAt: Date = Date(), updatedAt: Date? = nil,
-        contentUpdatedAt: Date? = nil, tint: NoteTint? = nil
+        id: UUID = UUID(), emoji: String? = nil, title: String = "", content: String = "",
+        createdAt: Date = Date(), updatedAt: Date? = nil, contentUpdatedAt: Date? = nil,
+        tint: NoteTint? = nil
     ) {
         self.id = id
+        self.emoji = emoji
+        self.title = title
         self.content = content
         self.createdAt = createdAt
         let modified = updatedAt ?? createdAt
@@ -86,13 +96,22 @@ struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, content, createdAt, updatedAt, contentUpdatedAt, tint
+        case id, emoji, title, content, createdAt, updatedAt, contentUpdatedAt, tint
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
-        content = try container.decode(String.self, forKey: .content)
+        let stored = try container.decode(String.self, forKey: .content)
+        if let title = try container.decodeIfPresent(String.self, forKey: .title) {
+            self.title = title
+            emoji = try container.decodeIfPresent(String.self, forKey: .emoji)
+            content = stored
+        } else {
+            // Written before titles were separate: the title is the body's leading `# ` line.
+            let split = NoteEngine.splitLegacyTitle(from: stored)
+            (emoji, title, content) = (split.emoji, split.title, split.body)
+        }
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         contentUpdatedAt =
@@ -101,10 +120,21 @@ struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
         tint = try? container.decodeIfPresent(NoteTint.self, forKey: .tint)
     }
 
-    var title: String { NoteEngine.title(in: content) }
-    var displayTitle: String { NoteEngine.displayTitle(in: content) }
-    var titleEmoji: String? { NoteEngine.titleEmoji(in: content) }
-    var titleWithoutEmoji: String { NoteEngine.titleWithoutEmoji(in: content) }
+    /// The title as shown in menus and lists, never blank.
+    var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? NoteEngine.untitled : trimmed
+    }
+
+    /// The Emoji and title together, for places that show the Note's name as one line of text.
+    var label: String { emoji.map { "\($0) \(displayTitle)" } ?? displayTitle }
+
+    /// No Emoji, no title and a blank body: a draft that was never written in.
+    var isEmptyDraft: Bool {
+        emoji == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var excerpt: String { NoteEngine.excerpt(in: content) }
 }
 
@@ -185,71 +215,46 @@ struct NoteBlockSpan: Equatable, Sendable {
 }
 
 enum NoteEngine {
-    static let requiredTitlePrefix = "# "
+    static let untitled = "Untitled Note"
 
-    /// Every Note is a Markdown document whose first line is its title. Existing documents keep
-    /// their visible first-line title while gaining the required H1 marker; blank drafts stay blank.
-    static func enforcingLeadingH1(in markdown: String) -> String {
-        if markdown.hasPrefix(requiredTitlePrefix) { return markdown }
-        if markdown.hasPrefix("#\t") {
-            return requiredTitlePrefix + markdown.dropFirst(2)
-        }
-
+    /// Splits a Note stored before titles were separate. Its first line was a `# ` heading holding
+    /// the title, often with an Emoji in it. The Emoji and title are taken out and the rest is the body.
+    static func splitLegacyTitle(from markdown: String) -> (emoji: String?, title: String, body: String) {
         let firstBreak = markdown.firstIndex(of: "\n")
         let firstLine = firstBreak.map { String(markdown[..<$0]) } ?? markdown
-        let cleaned = stripMarkup(firstLine).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else {
-            return markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? requiredTitlePrefix
-                : requiredTitlePrefix + "Untitled Note\n\n" + markdown
+        guard firstLine.hasPrefix("# ") || firstLine.hasPrefix("#\t") || firstLine == "#" else {
+            return (nil, "", markdown)
         }
-        let remainder = firstBreak.map { String(markdown[$0...]) } ?? ""
-        return requiredTitlePrefix + cleaned + remainder
+        var body = firstBreak.map { String(markdown[markdown.index(after: $0)...]) } ?? ""
+        // A blank line usually separated the heading from the text; it is not part of the body.
+        while body.hasPrefix("\n") { body.removeFirst() }
+        let heading = stripMarkup(String(firstLine.dropFirst(min(2, firstLine.count))))
+            .trimmingCharacters(in: .whitespaces)
+        let emoji = firstEmoji(in: heading)
+        return (emoji, emoji == nil ? heading : removingFirstEmoji(from: heading), body)
     }
 
-    static func isEmptyDraft(_ markdown: String) -> Bool {
-        let normalized = enforcingLeadingH1(in: markdown)
-        guard normalized.hasPrefix(requiredTitlePrefix) else { return false }
-        return normalized.dropFirst(requiredTitlePrefix.count)
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// The first Emoji grapheme in `text`, if any.
+    static func firstEmoji(in text: String) -> String? {
+        text.first(where: isEmoji).map(String.init)
     }
 
-    /// A morphable title is specifically the first line's H1 body; plain first lines and H2–H6
-    /// remain ordinary editor content.
-    static func leadingH1Title(in markdown: String) -> String? {
-        let firstLine = markdown.components(separatedBy: .newlines).first ?? ""
-        guard firstLine.hasPrefix("# ") || firstLine.hasPrefix("#\t") else { return nil }
-        let body = String(firstLine.dropFirst(2))
-        let cleaned = stripMarkup(body).trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? nil : cleaned
-    }
-
-    static func title(in markdown: String) -> String {
-        let firstLine = markdown.components(separatedBy: .newlines).first ?? ""
-        let cleaned = stripMarkup(firstLine)
-        return cleaned.isEmpty ? untitled : String(cleaned.prefix(80))
-    }
-
-    /// A heading that is still only its marker has no name yet; `title` would call such a draft `#`.
-    static func displayTitle(in markdown: String) -> String {
-        let firstLine = markdown.components(separatedBy: .newlines).first ?? ""
-        let isBareHeading = firstLine.hasPrefix("#") && firstLine.allSatisfy { $0 == "#" || $0.isWhitespace }
-        return isBareHeading ? untitled : title(in: markdown)
-    }
-
-    private static let untitled = "Untitled Note"
-
-    static func titleEmoji(in markdown: String) -> String? {
-        title(in: markdown).first(where: isEmoji).map(String.init)
-    }
-
-    static func titleWithoutEmoji(in markdown: String) -> String {
-        let fullTitle = title(in: markdown)
-        guard let index = fullTitle.firstIndex(where: isEmoji) else { return fullTitle }
-        var label = fullTitle
+    /// `text` without its first Emoji, with the spaces around it collapsed.
+    static func removingFirstEmoji(from text: String) -> String {
+        guard let index = text.firstIndex(where: isEmoji) else { return text }
+        var label = text
         label.remove(at: index)
-        let cleaned = label.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return cleaned.isEmpty ? fullTitle : cleaned
+        return label.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    /// A title is one line: pasted line breaks become spaces.
+    static func normalizedTitle(_ title: String) -> String {
+        title.components(separatedBy: .newlines).joined(separator: " ")
+    }
+
+    /// Whether `text` is exactly one Emoji, which is all the Emoji field may hold.
+    static func isSingleEmoji(_ text: String) -> Bool {
+        text.count == 1 && text.first.map(isEmoji) == true
     }
 
     private static func isEmoji(_ character: Character) -> Bool {
@@ -325,8 +330,7 @@ enum NoteEngine {
             .map(stripMarkup)
             .filter { !$0.isEmpty }
         guard !meaningful.isEmpty else { return "No additional text" }
-        let body = meaningful.dropFirst().prefix(2).joined(separator: " ")
-        return body.isEmpty ? "No additional text" : String(body.prefix(120))
+        return String(meaningful.prefix(2).joined(separator: " ").prefix(120))
     }
 
     /// Turns completed ASCII or Chinese brackets into the Markdown source for a visual checkbox.

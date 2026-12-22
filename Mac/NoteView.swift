@@ -14,7 +14,6 @@ struct NoteView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onDisappear { store.deleteEmptyNotes() }
-        .ignoresSafeArea(edges: .top)
         .background(noteSurface)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
     }
@@ -38,7 +37,7 @@ struct NoteView: View {
             ? Theme.Colors.notePaperBackground : Theme.Colors.panelScrim
     }
 
-    /// The placeholder follows the text past the margin line on a ruled page.
+    /// The title follows the text past the margin line on a ruled page.
     private var titleLeadingInset: CGFloat {
         store.backgroundStyle == .linedPaper
             ? Theme.Spacing.xxl + NotePaperRules.leadingInset(textInset: Theme.Spacing.xxl)
@@ -54,6 +53,15 @@ struct NoteView: View {
     private var editorContent: some View {
         VStack(spacing: 0) {
             if let note = store.selectedNote {
+                NoteTitleHeader(
+                    noteID: note.id, emoji: note.emoji, title: note.title,
+                    titleFocusRequest: store.titleFocusRequest,
+                    setEmoji: { store.setEmoji($0, for: note.id) },
+                    setTitle: { store.setTitle($0, for: note.id) },
+                    moveToBody: store.requestEditorFocus)
+                // The tile lines up with the body text; the hover margin sits outside it.
+                .padding(.horizontal, titleLeadingInset - NoteTitleHeaderMetrics.hoverMargin)
+                .padding(.top, Theme.Spacing.xs)
                 NoteMarkdownEditor(
                     text: selectedContent,
                     noteID: note.id,
@@ -64,16 +72,6 @@ struct NoteView: View {
                     navigationDirection: navigationDirection,
                     onNavigate: navigate)
                 .frame(maxHeight: .infinity)
-                .overlay(alignment: .topLeading) {
-                    if NoteEngine.leadingH1Title(in: note.content) == nil {
-                        Text("Title")
-                            .font(.largeTitle)
-                            .foregroundStyle(.tertiary)
-                            .padding([.top, .bottom, .trailing], Theme.Spacing.xxl)
-                            .padding(.leading, titleLeadingInset)
-                            .allowsHitTesting(false)
-                    }
-                }
             } else {
                 ContentUnavailableView {
                     Label("No Notes", systemImage: "note.text")
@@ -126,7 +124,7 @@ struct NoteView: View {
     private func createNote() {
         navigationDirection = -1
         store.createNote()
-        store.requestEditorFocus()
+        store.requestTitleFocus()
     }
 
     private func setTint(_ tint: NoteTint?) {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct JotterApp: App {
+struct HexjotApp: App {
     @StateObject private var model = NotesModel()
     @Environment(\.scenePhase) private var scenePhase
 

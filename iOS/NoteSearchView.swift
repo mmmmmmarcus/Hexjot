@@ -47,7 +47,10 @@ struct NoteSearchView: View {
 
     private var matches: [SpotterNote] {
         guard !trimmedQuery.isEmpty else { return [] }
-        return store.notes.filter { $0.content.localizedCaseInsensitiveContains(trimmedQuery) }
+        return store.notes.filter {
+            $0.title.localizedCaseInsensitiveContains(trimmedQuery)
+                || $0.content.localizedCaseInsensitiveContains(trimmedQuery)
+        }
     }
 }
 
@@ -59,7 +62,7 @@ private struct NoteSearchRow: View {
             NoteMarker(note: note, isSelected: true)
                 .frame(width: NotesTheme.Size.markerEmoji)
             VStack(alignment: .leading, spacing: NotesTheme.Spacing.xs) {
-                Text(note.titleWithoutEmoji)
+                Text(note.displayTitle)
                     .font(.headline)
                     .lineLimit(1)
                 HStack(alignment: .firstTextBaseline, spacing: NotesTheme.Spacing.sm) {

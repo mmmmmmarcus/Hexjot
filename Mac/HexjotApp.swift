@@ -2,7 +2,7 @@ import Carbon
 import SwiftUI
 
 @main
-struct JotterApp: App {
+struct HexjotApp: App {
     @NSApplicationDelegateAdaptor(Workspace.self) var workspace
 
     var body: some Scene {
@@ -23,7 +23,7 @@ private struct NoteList: View {
 
     var body: some View {
         ForEach(store.notes) { note in
-            Button(note.title) {
+            Button(note.label) {
                 store.select(note)
                 workspace.show()
             }
@@ -32,35 +32,33 @@ private struct NoteList: View {
 }
 
 private struct SyncSettings: View {
-    @ObservedObject var sync: NoteFolderSyncManager
+    @ObservedObject var sync: NoteCloudSyncManager
 
     var body: some View {
         Form {
-            Section("Markdown Folder") {
-                if let url = sync.folderURL { Text(url.path).textSelection(.enabled) }
-                Text(sync.statusText).foregroundStyle(.secondary)
-                HStack {
-                    Button("Choose Folder…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        panel.canCreateDirectories = true
-                        if panel.runModal() == .OK, let url = panel.url { sync.connect(to: url) }
-                    }
-                    if sync.isEnabled || sync.isFolderUnavailable {
-                        Button("Disconnect") { sync.disconnect() }
-                        Button("Sync Now") { Task { await sync.syncNow() } }
-                    }
-                }
+            Section("iCloud") {
+                Text("Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account.")
+                    .font(.callout)
+                Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
+                    .foregroundStyle(.secondary)
+                Button("Sync Now") { Task { await sync.syncNow() } }
+                    .disabled(sync.isWorking || sync.account != .available)
             }
-        }.formStyle(.grouped).frame(width: 440, height: 220)
+        }.formStyle(.grouped).frame(width: 480, height: 220)
     }
 }
 
 @MainActor
 final class Workspace: NSObject, NSApplicationDelegate {
-    let store = NoteStore()
-    lazy var sync = NoteFolderSyncManager(store: store)
+    let store: NoteStore
+    lazy var sync = NoteCloudSyncManager(store: store)
+
+    override init() {
+        // Before the store opens, so it reads the Notes carried over from Jotter.
+        JotterRenameMigration.run()
+        store = NoteStore()
+        super.init()
+    }
     private var window: NSWindow?
     private var keys: [EventHotKeyRef] = []
 
@@ -68,6 +66,10 @@ final class Workspace: NSObject, NSApplicationDelegate {
         sync.start()
         show()
         installKeys()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await sync.syncNow() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -81,6 +83,8 @@ final class Workspace: NSObject, NSApplicationDelegate {
             let view = NoteView(store: store) { [weak self] in self?.window?.close() }
             let host = NSHostingView(rootView: view)
             host.sizingOptions = []
+            // The custom toolbar occupies the transparent title bar inside the window frame.
+            host.safeAreaRegions = []
             let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Theme.Size.noteWindowWidth,
                                                      height: Theme.Size.noteWindowHeight),
                                  styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -88,6 +92,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
             panel.isReleasedWhenClosed = false
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
+            panel.titlebarSeparatorStyle = .none
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.isMovableByWindowBackground = true
@@ -97,14 +102,17 @@ final class Workspace: NSObject, NSApplicationDelegate {
                 panel.standardWindowButton(button)?.isHidden = true
             }
             panel.minSize = NSSize(width: Theme.Size.noteWindowMinimumWidth, height: Theme.Size.noteWindowMinimumHeight)
-            panel.contentView = host
+            panel.contentView = ResizableContentView(content: host)
             panel.center()
-            panel.setFrameAutosaveName("JotterNotes")
+            panel.setFrameAutosaveName("HexjotNotes")
+            panel.resetFrameIfOffscreen(
+                defaultSize: NSSize(width: Theme.Size.noteWindowWidth, height: Theme.Size.noteWindowHeight))
             window = panel
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        store.requestEditorFocus()
+        // A new Note starts at its title; an existing one returns to its body.
+        if new { store.requestTitleFocus() } else { store.requestEditorFocus() }
     }
 
     private func installKeys() {
@@ -135,16 +143,18 @@ final class Workspace: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        sync.stop()
         Task {
             await store.flush()
             if case .failed(let message) = store.saveState {
                 let alert = NSAlert()
                 alert.messageText = message
                 alert.runModal()
-                sync.start()
                 sender.reply(toApplicationShouldTerminate: false)
-            } else { sender.reply(toApplicationShouldTerminate: true) }
+            } else {
+                await sync.sendPendingChanges()
+                sync.stop()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
         }
         return .terminateLater
     }

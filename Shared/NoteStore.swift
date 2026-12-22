@@ -38,6 +38,7 @@ final class NoteStore: ObservableObject {
 
     @Published private(set) var notes: [SpotterNote]
     @Published private(set) var editorFocusRequest = 0
+    @Published private(set) var titleFocusRequest = 0
     @Published private(set) var saveState: NoteSaveState = .saved
     @Published private(set) var windowTransparency: Double
     @Published private(set) var backgroundStyle: NoteBackgroundStyle
@@ -79,12 +80,11 @@ final class NoteStore: ObservableObject {
         backgroundStyle = defaults.string(forKey: Self.backgroundStyleKey)
             .flatMap(NoteBackgroundStyle.init(rawValue:)) ?? .plain
         let archive = Self.load(from: resolvedURL)
-        let loaded = Self.enforcingTitles(in: archive.notes)
-            .sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
+        let loaded = archive.notes.sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
         tombstones = Dictionary(
             uniqueKeysWithValues: (archive.tombstones ?? []).map { ($0.id, $0) })
         if loaded.isEmpty {
-            let initial = SpotterNote(content: NoteEngine.requiredTitlePrefix, createdAt: now())
+            let initial = SpotterNote(createdAt: now())
             notes = [initial]
             selectedID = initial.id
         } else {
@@ -92,6 +92,8 @@ final class NoteStore: ObservableObject {
             let persistedID = defaults.string(forKey: selectedKey).flatMap(UUID.init(uuidString:))
             selectedID = loaded.contains(where: { $0.id == persistedID }) ? persistedID : loaded[0].id
         }
+        // An older archive was split into separate titles while loading; write that out now.
+        if archive.version < 3, !archive.notes.isEmpty { scheduleSave(immediately: true) }
     }
 
     var selectedNote: SpotterNote? {
@@ -103,10 +105,15 @@ final class NoteStore: ObservableObject {
         editorFocusRequest &+= 1
     }
 
+    func requestTitleFocus() {
+        titleFocusRequest &+= 1
+    }
+
     @discardableResult
-    func createNote(content: String = NoteEngine.requiredTitlePrefix) -> UUID {
+    func createNote(title: String = "", content: String = "") -> UUID {
         let date = now()
-        let note = SpotterNote(content: NoteEngine.enforcingLeadingH1(in: content), createdAt: date)
+        let note = SpotterNote(
+            title: NoteEngine.normalizedTitle(title), content: content, createdAt: date)
         notes.insert(note, at: 0)
         tombstones.removeValue(forKey: note.id)
         selectedID = note.id
@@ -128,6 +135,36 @@ final class NoteStore: ObservableObject {
         notes[index].updatedAt = now()
         scheduleSave(immediately: true)
         notifySyncSnapshotChanged()
+    }
+
+    /// A title edit is a text edit: it moves the Note to the top of the list, as body edits do.
+    func setTitle(_ title: String, for id: UUID) {
+        let title = NoteEngine.normalizedTitle(title)
+        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].title != title
+        else { return }
+        let date = now()
+        notes[index].title = title
+        notes[index].updatedAt = date
+        notes[index].contentUpdatedAt = date
+        moveToFront(index)
+        scheduleSave()
+        notifySyncSnapshotChanged()
+    }
+
+    /// Like a tint, an Emoji syncs but leaves the Note where it sits in the list.
+    func setEmoji(_ emoji: String?, for id: UUID) {
+        let emoji = emoji.flatMap { NoteEngine.isSingleEmoji($0) ? $0 : nil }
+        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].emoji != emoji
+        else { return }
+        notes[index].emoji = emoji
+        notes[index].updatedAt = now()
+        scheduleSave(immediately: true)
+        notifySyncSnapshotChanged()
+    }
+
+    private func moveToFront(_ index: Int) {
+        guard index > 0 else { return }
+        notes.insert(notes.remove(at: index), at: 0)
     }
 
     func setWindowTransparency(_ value: Double) {
@@ -154,7 +191,6 @@ final class NoteStore: ObservableObject {
     }
 
     func updateSelectedContent(_ content: String) {
-        let content = NoteEngine.enforcingLeadingH1(in: content)
         guard let selectedID, let index = notes.firstIndex(where: { $0.id == selectedID }),
             notes[index].content != content
         else { return }
@@ -162,10 +198,7 @@ final class NoteStore: ObservableObject {
         notes[index].content = content
         notes[index].updatedAt = date
         notes[index].contentUpdatedAt = date
-        if index > 0 {
-            let updated = notes.remove(at: index)
-            notes.insert(updated, at: 0)
-        }
+        moveToFront(index)
         scheduleSave()
         notifySyncSnapshotChanged()
     }
@@ -184,7 +217,7 @@ final class NoteStore: ObservableObject {
 
     @discardableResult
     func deleteEmptyNotes() -> Int {
-        let emptyNotes = notes.filter { NoteEngine.isEmptyDraft($0.content) }
+        let emptyNotes = notes.filter(\.isEmptyDraft)
         guard !emptyNotes.isEmpty else { return 0 }
         let emptyIDs = Set(emptyNotes.map(\.id))
         let deletedAt = now()
@@ -207,8 +240,7 @@ final class NoteStore: ObservableObject {
             tombstones[note.id] = NoteTombstone(id: note.id, deletedAt: now())
         }
         for id in incomingIDs { tombstones.removeValue(forKey: id) }
-        notes = Self.enforcingTitles(in: newNotes)
-            .sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
+        notes = newNotes.sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
         selectedID = notes.contains(where: { $0.id == newSelectedID })
             ? newSelectedID : notes.first?.id
         scheduleSave(immediately: true)
@@ -227,7 +259,7 @@ final class NoteStore: ObservableObject {
     func applyRemoteSnapshot(_ remote: NoteSyncSnapshot) {
         let merged = NoteSyncMerge.merging(syncSnapshot, with: remote)
         let oldSelection = selectedID
-        notes = Self.enforcingTitles(in: merged.notes)
+        notes = merged.notes
         tombstones = merged.tombstonesByID
         selectedID = notes.contains(where: { $0.id == oldSelection }) ? oldSelection : notes.first?.id
         scheduleSave(immediately: true)
@@ -273,14 +305,12 @@ final class NoteStore: ObservableObject {
 
     private func archiveSnapshot() -> NoteArchive {
         NoteArchive(
-            version: 2, notes: notes,
+            version: 3, notes: notes,
             tombstones: tombstones.values.sorted { $0.deletedAt > $1.deletedAt })
     }
 
     private func notifySyncSnapshotChanged() {
-        let titles = Dictionary(uniqueKeysWithValues: notes.compactMap { note in
-            NoteEngine.leadingH1Title(in: note.content).map { _ in (note.id, note.title) }
-        })
+        let titles = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.label) })
         if titles != indexedTitles {
             indexedTitles = titles
             onTitlesChanged?()
@@ -290,24 +320,26 @@ final class NoteStore: ObservableObject {
 
     private static func load(from fileURL: URL) -> NoteArchive {
         guard let data = try? Data(contentsOf: fileURL) else {
-            return NoteArchive(version: 2, notes: [], tombstones: [])
+            return NoteArchive(version: 3, notes: [], tombstones: [])
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode(NoteArchive.self, from: data))
-            ?? NoteArchive(version: 2, notes: [], tombstones: [])
-    }
-
-    private static func enforcingTitles(in notes: [SpotterNote]) -> [SpotterNote] {
-        notes.map { note in
-            var note = note
-            note.content = NoteEngine.enforcingLeadingH1(in: note.content)
-            return note
+        guard let archive = try? decoder.decode(NoteArchive.self, from: data) else {
+            return NoteArchive(version: 3, notes: [], tombstones: [])
         }
+        // Version 3 stores titles separately. The first save rewrites the file, so the
+        // version 2 original is copied aside once in case the split needs to be undone.
+        if archive.version < 3 {
+            let backup = fileURL.deletingLastPathComponent().appendingPathComponent("notes-v2-backup.json")
+            if !FileManager.default.fileExists(atPath: backup.path) {
+                try? data.write(to: backup, options: .atomic)
+            }
+        }
+        return archive
     }
 
     private static func defaultFileURL() -> URL {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.marcusfei.jotter"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.marcusfei.hexjot"
         return FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(bundleID, isDirectory: true)

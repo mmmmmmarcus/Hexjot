@@ -136,10 +136,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
 
         DispatchQueue.main.async {
             textView.window?.makeFirstResponder(textView)
-            if textView.string == NoteEngine.requiredTitlePrefix {
-                textView.setSelectedRange(
-                    NSRange(location: NoteEngine.requiredTitlePrefix.utf16.count, length: 0))
-            }
             coordinator.refreshScroller()
         }
         return scrollView
@@ -202,13 +198,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             }
             refreshScroller()
             if noteChanged {
-                if incoming.text == NoteEngine.requiredTitlePrefix {
-                    textView.setSelectedRange(NSRange(location: 2, length: 0))
-                    DispatchQueue.main.async { [weak textView] in
-                        guard let textView, textView.string == NoteEngine.requiredTitlePrefix else { return }
-                        textView.window?.makeFirstResponder(textView)
-                    }
-                }
                 animateSwitch(scrollView: textView.enclosingScrollView)
             }
         }
@@ -296,18 +285,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             _ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange,
             replacementString: String?
         ) -> Bool {
-            let titlePrefixLength = NoteEngine.requiredTitlePrefix.utf16.count
-            if affectedCharRange.location < titlePrefixLength,
-                replacementString?.hasPrefix(NoteEngine.requiredTitlePrefix) != true
-            {
-                guard !textView.hasMarkedText() else { return false }
-                let editableEnd = max(NSMaxRange(affectedCharRange), titlePrefixLength)
-                let editableRange = NSRange(
-                    location: titlePrefixLength, length: editableEnd - titlePrefixLength)
-                textView.setSelectedRange(editableRange)
-                textView.insertText(replacementString ?? "", replacementRange: editableRange)
-                return false
-            }
             // An input method inserts its uncommitted composition through this same callback, so the
             // pinyin on its way to a Chinese character would otherwise be read as typing: a rule
             // firing there rewrites text the user has not chosen yet and drops the composition.
@@ -321,12 +298,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
                 return false
             }
             if typed == "\n" {
-                let firstLine = textView.string.components(separatedBy: .newlines).first ?? ""
-                if affectedCharRange.location <= (firstLine as NSString).length,
-                    NoteEngine.leadingH1Title(in: textView.string) == nil {
-                    NSSound.beep()
-                    return false
-                }
                 return insertNewline(in: textView, at: affectedCharRange)
             }
             if NoteEngine.isArithmeticEquals(typed) {

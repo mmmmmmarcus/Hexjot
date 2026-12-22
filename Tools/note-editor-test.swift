@@ -229,26 +229,26 @@ struct NoteEditorTests {
         let view = scroll.documentView as! NSTextView
         view.setSelectedRange(NSRange(location: 0, length: (view.string as NSString).length))
         view.insertText("新标题", replacementRange: view.selectedRange())
-        expect(view.string == "# 新标题", "replacing the document preserves the required H1 marker")
-        expect(document.text == "# 新标题", "protected replacement reaches the binding")
+        expect(view.string == "新标题", "replacing the whole body replaces it, with no title marker kept")
+        expect(document.text == "新标题", "the replacement reaches the binding")
     }
 
     static func chineseTitleComposition() {
-        let document = Document(NoteEngine.requiredTitlePrefix)
+        let document = Document("")
         let editor = document.editor
         let coordinator = editor.makeCoordinator()
         let scroll = editor.makeScrollView(coordinator: coordinator)
         let view = scroll.documentView as! NSTextView
-        view.setSelectedRange(NSRange(location: 2, length: 0))
+        view.setSelectedRange(NSRange(location: 0, length: 0))
         let unspecified = NSRange(location: NSNotFound, length: 0)
         view.setMarkedText(
             "biaoti", selectedRange: NSRange(location: 6, length: 0),
             replacementRange: unspecified)
         coordinator.update(from: document.editor)
-        expect(view.hasMarkedText(), "title refresh preserves the Chinese input composition")
+        expect(view.hasMarkedText(), "a refresh preserves the Chinese input composition in an empty body")
         view.insertText("标题", replacementRange: unspecified)
-        expect(view.string == "# 标题", "Chinese title commit keeps the H1 marker")
-        expect(document.text == "# 标题", "Chinese title commit reaches the binding")
+        expect(view.string == "标题", "a Chinese commit in an empty body is the whole body")
+        expect(document.text == "标题", "the Chinese commit reaches the binding")
     }
 
     static func compositionSurvivesRefresh(_ source: String, caret: Int) {

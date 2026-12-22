@@ -54,7 +54,7 @@ struct NoteMarker: View {
     let isSelected: Bool
 
     var body: some View {
-        if let emoji = note.titleEmoji {
+        if let emoji = note.emoji {
             Text(emoji)
                 .font(.system(size: NotesTheme.Size.markerEmoji))
                 .opacity(isSelected ? 1 : NotesTheme.Opacity.markerDimmed)
@@ -71,7 +71,7 @@ struct NoteMarker: View {
 /// The top bar's menu: the open Note's colour and deletion, the page background, and the ways into Search and Sync.
 struct NoteBarMenu: View {
     @ObservedObject var store: NoteStore
-    @ObservedObject var sync: NoteFolderSyncManager
+    @ObservedObject var sync: NoteCloudSyncManager
     let delete: (SpotterNote) -> Void
     let showSync: () -> Void
     let showSearch: () -> Void
@@ -122,8 +122,7 @@ struct NoteBarMenu: View {
     }
 
     private var syncSymbol: String {
-        if sync.errorMessage != nil || sync.isFolderUnavailable { return "exclamationmark.arrow.triangle.2.circlepath" }
-        return sync.isEnabled ? "arrow.triangle.2.circlepath" : "folder.badge.plus"
+        sync.needsAttention ? "exclamationmark.icloud" : "icloud"
     }
 
     /// A tint from the older ramp stays selectable on the Note that already carries it.

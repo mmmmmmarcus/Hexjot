@@ -4,19 +4,26 @@ import SwiftUI
 struct NotesRootView: View {
     let model: NotesModel
     @ObservedObject var store: NoteStore
-    @ObservedObject var sync: NoteFolderSyncManager
+    @ObservedObject var sync: NoteCloudSyncManager
 
     @State private var noteToDelete: SpotterNote?
-    @State private var isChoosingFolder = false
     @State private var isShowingSync = false
     @State private var isSearching = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                SyncBanner(
-                    sync: sync, chooseFolder: { isChoosingFolder = true }, showSync: { isShowingSync = true })
+                SyncBanner(sync: sync, showSync: { isShowingSync = true })
                 if let note = store.selectedNote {
+                    NoteTitleHeader(
+                        noteID: note.id, emoji: note.emoji, title: note.title,
+                        titleFocusRequest: store.titleFocusRequest,
+                        setEmoji: { store.setEmoji($0, for: note.id) },
+                        setTitle: { store.setTitle($0, for: note.id) },
+                        moveToBody: store.requestEditorFocus)
+                    // The tile lines up with the body text; the hover margin sits outside it.
+                    .padding(.horizontal, NotesTheme.Spacing.xxl - NoteTitleHeaderMetrics.hoverMargin)
+                    .padding(.top, NotesTheme.Spacing.xs)
                     // One editor serves every Note, so a switch replaces its document in place.
                     NoteTextEditor(
                         text: Binding(get: { note.content }, set: { model.update($0, for: note.id) }),
@@ -67,7 +74,6 @@ struct NotesRootView: View {
         } message: { note in
             Text(deletionMessage(for: note))
         }
-        .notesFolderPicker(isPresented: $isChoosingFolder, sync: sync)
         .sheet(isPresented: $isShowingSync) {
             SyncSettingsView(sync: sync)
         }
@@ -78,8 +84,8 @@ struct NotesRootView: View {
 
     private func deletionMessage(for note: SpotterNote) -> String {
         let name = "“\(note.displayTitle)”"
-        return sync.isEnabled
-            ? "\(name) will be deleted on every device that syncs with this folder."
+        return sync.account == .available
+            ? "\(name) will be deleted on all your devices that use iCloud."
             : "\(name) will be deleted."
     }
 }

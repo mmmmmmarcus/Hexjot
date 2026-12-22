@@ -45,18 +45,9 @@ struct NoteIOSTests {
 
         check("ordinary typing is left to the keyboard", .allow, typing("a", into: "# Title\nbody"))
 
-        // The leading `# ` is the Note's title marker and cannot be typed away.
-        check("backspace cannot eat the title marker", .reject, backspace(in: "# Title", at: 2))
-        check("backspace inside the marker is refused", .reject, backspace(in: "# Title", at: 1))
-        check("typing before the marker lands after it", .replace(range(2), "a"), typing("a", into: "# Title", at: 0))
-        check("deleting everything keeps the marker", .replace(range(2, 9), ""), replacing(range(0, 11), with: "", in: "# Title\nabc"))
-        check("replacing everything keeps the marker", .replace(range(2, 5), "Hello"), replacing(range(0, 7), with: "Hello", in: "# Title"))
-        check("pasting a whole titled Note is allowed", .allow, replacing(range(0, 7), with: "# New\nbody", in: "# Title"))
         check("backspace in the title's text is ordinary", .allow, backspace(in: "# Title"))
 
-        check("Return is refused in an untitled Note", .reject, typing("\n", into: "# "))
-        check("Return ends a written title", .allow, typing("\n", into: "# Title"))
-        check("Return in the body of an untitled Note is ordinary", .allow, typing("\n", into: "# \nbody"))
+        check("Return on an empty body is ordinary", .allow, typing("\n", into: ""))
 
         check("Return continues a bullet", .replace(range(11), "\n- "), typing("\n", into: "# T\n- first"))
         check("Return increments a number", .replace(range(11), "\n10. "), typing("\n", into: "# T\n9. nine"))
@@ -151,12 +142,8 @@ struct NoteIOSTests {
             command(.block(.text), "# T\n## milk", range(8)))
         check("Text on plain text changes nothing", nil, command(.block(.text), "# T\nmilk", range(6)))
 
-        check("the title line refuses a list", nil, command(.block(.bulletedList), "# Title", range(7)))
-        check("an empty title refuses a todo", nil, command(.checklist, "# ", range(2)))
-        check("the title line refuses another heading level", nil, command(.block(.heading2), "# Title\nbody", range(3)))
-        check("a selection from the title formats only the body", NoteEditResult(text: "# T\n- a\n- b", selection: range(4, 7)),
-            command(.block(.bulletedList), "# T\na\nb", range(0, 7)))
-        check("the title line cannot be indented", nil, command(.indent(.indent), "# T\n- a", range(2)))
+        check("a list line can become a list in an untitled body", NoteEditResult(text: "- a", selection: range(3)),
+            command(.block(.bulletedList), "a", range(1)))
 
         check("bold wraps a selection", NoteEditResult(text: "# T\n**milk**", selection: range(6, 4)),
             command(.inline(.bold), "# T\nmilk", range(4, 4)))
@@ -164,8 +151,6 @@ struct NoteIOSTests {
             command(.inline(.bold), "# T\n", range(4)))
         check("bold on bold text takes the markers off", NoteEditResult(text: "# T\nmilk", selection: range(4, 4)),
             command(.inline(.bold), "# T\n**milk**", range(6, 4)))
-        check("select-all bold never wraps the title marker", NoteEditResult(text: "# **Title**", selection: range(4, 5)),
-            command(.inline(.bold), "# Title", range(0, 7)))
         check("a link keeps its label selected", NoteEditResult(text: "# T\n[site](https://)", selection: range(5, 4)),
             command(.inline(.link), "# T\nsite", range(4, 4)))
 

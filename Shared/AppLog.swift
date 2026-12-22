@@ -58,7 +58,7 @@ final class AppLog: ObservableObject {
         let bundleID = Bundle.main.bundleIdentifier
         let directory = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(bundleID ?? "com.marcusfei.jotter", isDirectory: true)
+            .appendingPathComponent(bundleID ?? "com.marcusfei.hexjot", isDirectory: true)
             .appendingPathComponent("Logs", isDirectory: true)
         fileURL = directory.appendingPathComponent("spotter.log")
         // A standalone harness has no bundle identifier, and must never write to - or rotate away - the installed app's log.
@@ -81,7 +81,7 @@ final class AppLog: ObservableObject {
         level: AppLogEntry.Level, subsystem: String, message: String
     ) {
         let logger = Logger(
-            subsystem: Bundle.main.bundleIdentifier ?? "com.marcusfei.jotter", category: subsystem)
+            subsystem: Bundle.main.bundleIdentifier ?? "com.marcusfei.hexjot", category: subsystem)
         switch level {
         case .error: logger.error("\(message, privacy: .public)")
         case .info: logger.info("\(message, privacy: .public)")

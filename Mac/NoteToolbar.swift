@@ -73,8 +73,8 @@ struct NotePagination: View {
                             }
                             .buttonStyle(.plain)
                             .focusable(false)
-                            .help(note.title)
-                            .accessibilityLabel(note.title)
+                            .help(note.label)
+                            .accessibilityLabel(note.label)
                             .accessibilityAddTraits(note.id == selectedID ? .isSelected : [])
                             .id(note.id)
                         }
@@ -96,7 +96,7 @@ struct NotePagination: View {
 
     @ViewBuilder
     private func marker(for note: SpotterNote, isSelected: Bool) -> some View {
-        if let emoji = note.titleEmoji {
+        if let emoji = note.emoji {
             Text(emoji)
                 .font(.system(size: Theme.Size.noteEmojiFont))
                 .opacity(isSelected ? 1 : 0.48)

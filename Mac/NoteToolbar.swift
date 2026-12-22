@@ -36,6 +36,10 @@ struct NoteOptionsMenu: View {
             }
             .pickerStyle(.menu)
             Divider()
+            SettingsLink {
+                Label("Settings…", systemImage: "gearshape")
+            }
+            Divider()
             Button("Delete Note", systemImage: "trash", role: .destructive, action: delete)
                 .disabled(!hasNote)
         } label: {

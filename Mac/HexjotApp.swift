@@ -1,4 +1,3 @@
-import Carbon
 import SwiftUI
 
 @main
@@ -6,8 +5,14 @@ struct HexjotApp: App {
     @NSApplicationDelegateAdaptor(Workspace.self) var workspace
 
     var body: some Scene {
-        Settings { SyncSettings(sync: workspace.sync) }
+        Settings { SettingsView(hotKeys: workspace.hotKeys, sync: workspace.sync, updates: workspace.updates) }
             .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") {
+                        workspace.showSettings()
+                        Task { await workspace.updates.check() }
+                    }
+                }
                 CommandGroup(replacing: .newItem) {
                     Button("New Note") { workspace.show(new: true) }.keyboardShortcut("n")
                     Button("Show Notes") { workspace.show() }.keyboardShortcut("0")
@@ -31,27 +36,12 @@ private struct NoteList: View {
     }
 }
 
-private struct SyncSettings: View {
-    @ObservedObject var sync: NoteCloudSyncManager
-
-    var body: some View {
-        Form {
-            Section("iCloud") {
-                Text("Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account.")
-                    .font(.callout)
-                Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
-                    .foregroundStyle(.secondary)
-                Button("Sync Now") { Task { await sync.syncNow() } }
-                    .disabled(sync.isWorking || sync.account != .available)
-            }
-        }.formStyle(.grouped).frame(width: 480, height: 220)
-    }
-}
-
 @MainActor
 final class Workspace: NSObject, NSApplicationDelegate {
     let store: NoteStore
     lazy var sync = NoteCloudSyncManager(store: store)
+    let hotKeys = HotKeyCenter()
+    let updates = UpdateChecker()
 
     override init() {
         // Before the store opens, so it reads the Notes carried over from Jotter.
@@ -60,12 +50,31 @@ final class Workspace: NSObject, NSApplicationDelegate {
         super.init()
     }
     private var window: NSWindow?
-    private var keys: [EventHotKeyRef] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         sync.start()
         show()
-        installKeys()
+        hotKeys.onToggle = { [weak self] in
+            guard let self else { return }
+            if let window = self.window, window.isVisible { window.close() } else { self.show() }
+        }
+        hotKeys.onNewNote = { [weak self] in self?.show(new: true) }
+        hotKeys.start()
+        updates.checkIfDue()
+        // The Notes window floats, so Settings floats too or it would open behind it.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { notification in
+            guard let window = notification.object as? NSWindow,
+                  window.identifier?.rawValue.contains("Settings") == true else { return }
+            MainActor.assumeIsolated { window.level = .floating }
+        }
+    }
+
+    /// Opens the Settings window above the floating Notes window.
+    func showSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -113,33 +122,6 @@ final class Workspace: NSObject, NSApplicationDelegate {
         window?.makeKeyAndOrderFront(nil)
         // A new Note starts at its title; an existing one returns to its body.
         if new { store.requestTitleFocus() } else { store.requestEditorFocus() }
-    }
-
-    private func installKeys() {
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            var key = EventHotKeyID()
-            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
-                  key.signature == 0x4A4F5452 else { return OSStatus(eventNotHandledErr) }
-            MainActor.assumeIsolated {
-                let app = Unmanaged<Workspace>.fromOpaque(context).takeUnretainedValue()
-                if key.id == 1, let window = app.window, window.isVisible { window.close() }
-                else { app.show(new: key.id == 2) }
-            }
-            return noErr
-        }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), nil)
-        for (index, action) in ["open", "new"].enumerated() {
-            let saved = UserDefaults.standard.dictionary(forKey: "shortcut." + action)
-            let code = saved?["carbonKeyCode"] as? Int ?? kVK_ANSI_Period
-            let flags = saved?["carbonModifiers"] as? Int ?? (cmdKey | optionKey | controlKey | (index == 1 ? shiftKey : 0))
-            var ref: EventHotKeyRef?
-            let key = EventHotKeyID(signature: 0x4A4F5452, id: UInt32(index + 1))
-            if RegisterEventHotKey(UInt32(code), UInt32(flags), key, GetApplicationEventTarget(), 0, &ref) == noErr,
-               let ref { keys.append(ref) }
-            else { NSLog("Could not register shortcut for %@", action) }
-        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

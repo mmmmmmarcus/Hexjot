@@ -52,7 +52,10 @@ enum NoteSyncMerge {
             }
         }
         notes.sort { $0.contentUpdatedAt > $1.contentUpdatedAt }
-        tombstones.sort { $0.deletedAt > $1.deletedAt }
+        tombstones.sort {
+            let a = floor($0.deletedAt.timeIntervalSince1970), b = floor($1.deletedAt.timeIntervalSince1970)
+            return a == b ? $0.id.uuidString < $1.id.uuidString : a > b
+        }
         return NoteSyncSnapshot(notes: notes, tombstones: tombstones)
     }
 
@@ -84,6 +87,8 @@ enum NoteSyncMerge {
         case (.note(let left), .note(let right)):
             if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt ? lhs : rhs }
             if left.content != right.content { return left.content > right.content ? lhs : rhs }
+            if left.title != right.title { return left.title > right.title ? lhs : rhs }
+            if left.emoji != right.emoji { return (left.emoji ?? "") > (right.emoji ?? "") ? lhs : rhs }
             // Two devices can hold the same text at the same instant under different tints; without
             // a tint step here that pair never converges.
             if left.tint != right.tint {
@@ -109,7 +114,7 @@ struct NoteSyncDocument: Codable, Equatable, Sendable {
         var errorDescription: String? {
             switch self {
             case .unsupportedVersion(let version):
-                "This Notes file was written by a newer Jotter (format \(version))."
+                "This Notes file was written by a newer Hexjot (format \(version))."
             }
         }
     }

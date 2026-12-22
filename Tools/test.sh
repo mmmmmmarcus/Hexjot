@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build
-swiftc -swift-version 6 Shared/Note{Engine,Store,SyncDocument,FolderDocument,FolderIO,PaperRules}.swift Mac/NoteSwipeNavigation.swift Tools/note-test.swift -o build/note-test
+swiftc -swift-version 6 Shared/Note{Engine,Store,SyncDocument,CloudRecord,PaperRules}.swift Shared/{AppLog,EmojiPicker,JotterRenameMigration}.swift Mac/NoteSwipeNavigation.swift Tools/note-test.swift -o build/note-test
 build/note-test
 swiftc -swift-version 6 Shared/*.swift Shared/Calculator/*.swift iOS/Note{InputRules,SwitchMotion}.swift Tools/note-ios-test.swift -o build/ios-test
 build/ios-test

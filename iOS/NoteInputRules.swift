@@ -26,20 +26,6 @@ enum NoteInputRules {
         let source = text as NSString
         guard range.location >= 0, NSMaxRange(range) <= source.length else { return .allow }
 
-        let titlePrefix = (NoteEngine.requiredTitlePrefix as NSString).length
-        if range.location < titlePrefix, text.hasPrefix(NoteEngine.requiredTitlePrefix),
-            !replacement.hasPrefix(NoteEngine.requiredTitlePrefix)
-        {
-            // The edit is moved past the protected `# ` rather than refused, so select-all-and-type still works.
-            let editable = NSRange(
-                location: titlePrefix, length: max(NSMaxRange(range), titlePrefix) - titlePrefix)
-            let moved = decision(
-                replacing: editable, with: replacement, in: text, selection: editable,
-                concealedSuffixes: concealedSuffixes, evaluate: evaluate)
-            guard moved == .allow else { return moved }
-            return editable.length == 0 && replacement.isEmpty ? .reject : .replace(editable, replacement)
-        }
-
         if replacement.isEmpty {
             // A backspace arrives as the one character before a bare caret.
             guard selection.length == 0, range.length == 1, NSMaxRange(range) == selection.location,
@@ -69,11 +55,6 @@ enum NoteInputRules {
             return .replace(range, rule)
         }
         if replacement == "\n" {
-            let firstLine = text.components(separatedBy: .newlines).first ?? ""
-            // Return is refused until the title has text, so a Note cannot start with an empty heading.
-            if range.location <= (firstLine as NSString).length, NoteEngine.leadingH1Title(in: text) == nil {
-                return .reject
-            }
             return newline(at: range.location, in: source, concealedSuffixes: concealedSuffixes)
         }
         if NoteEngine.isArithmeticEquals(replacement),
@@ -109,9 +90,7 @@ enum NoteInputRules {
         let source = text as NSString
         let location = min(max(0, selection.location), source.length)
         let length = min(max(0, selection.length), source.length - location)
-        guard let selection = editableSelection(
-            NSRange(location: location, length: length), for: command, in: source)
-        else { return nil }
+        let selection = NSRange(location: location, length: length)
 
         let result: NoteEditResult
         switch command {
@@ -134,23 +113,6 @@ enum NoteInputRules {
             result = keepingCaret(applyingBlock(format, to: text, selection: selection), from: selection)
         }
         return result.text == text ? nil : result
-    }
-
-    /// The title line keeps its `# `: an inline command starts after the marker and a block command skips the line.
-    private static func editableSelection(
-        _ selection: NSRange, for command: NoteTouchCommand, in source: NSString
-    ) -> NSRange? {
-        let end = NSMaxRange(selection)
-        if case .inline = command {
-            let prefix = (NoteEngine.requiredTitlePrefix as NSString).length
-            let start = min(max(selection.location, prefix), source.length)
-            return NSRange(location: start, length: max(end, start) - start)
-        }
-        let titleEnd = NSMaxRange(lineContentRange(at: 0, in: source))
-        guard selection.location <= titleEnd else { return selection }
-        let body = NSMaxRange(source.lineRange(for: NSRange(location: 0, length: 0)))
-        guard body > titleEnd, end > body else { return nil }
-        return NSRange(location: body, length: end - body)
     }
 
     /// The smallest replacement that turns `old` into `new`, so applying a command does not relay out the whole Note.

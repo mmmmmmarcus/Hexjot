@@ -12,7 +12,7 @@ struct Migration {
     static func main() throws {
         let fm = FileManager.default
         let old = "com.spotter.app1"
-        let new = "com.marcusfei.jotter"
+        let new = "com.marcusfei.hexjot"
         let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
         let source = root.appending(path: old + "/Notes/notes.json")
         let target = root.appending(path: new + "/Notes/notes.json")
@@ -32,7 +32,7 @@ struct Migration {
                     "note.folder-sync.path", "note.folder-sync.adoption-pending"] {
             prefs[key] = original[key]
         }
-        prefs["NSWindow Frame JotterNotes"] = original["NSWindow Frame " + old + ".note-window"]
+        prefs["NSWindow Frame HexjotNotes"] = original["NSWindow Frame " + old + ".note-window"]
         for action in ["open", "new"] {
             if let text = original["KeyboardShortcuts_plugin.note." + action] as? String,
                let key = try? decoder.decode([String: Int].self, from: Data(text.utf8)) {

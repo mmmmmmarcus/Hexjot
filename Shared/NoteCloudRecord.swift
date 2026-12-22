@@ -1,0 +1,117 @@
+import CloudKit
+import CryptoKit
+import Foundation
+
+/// How a Note or a deletion is stored in CloudKit. Each record is named by the Note's id, so a
+/// deletion overwrites the Note it removes and the two can never both exist on the server.
+///
+/// Deleting a Note does not delete its record. The record keeps only `deletedAt`, so a device
+/// that was offline learns of the deletion instead of uploading its copy again.
+enum NoteCloudRecord {
+    static let recordType = "Note"
+    static let zoneID = CKRecordZone.ID(zoneName: "Notes", ownerName: CKCurrentUserDefaultName)
+
+    private enum Field {
+        static let content = "content"
+        static let title = "title"
+        static let emoji = "emoji"
+        static let tint = "tint"
+        static let createdAt = "createdAt"
+        static let updatedAt = "updatedAt"
+        static let contentUpdatedAt = "contentUpdatedAt"
+        static let deletedAt = "deletedAt"
+    }
+
+    static func recordID(for id: UUID) -> CKRecord.ID {
+        CKRecord.ID(recordName: id.uuidString, zoneID: zoneID)
+    }
+
+    /// Writes `item` into `record`, which may carry the server's system fields from an earlier save.
+    static func populate(_ record: CKRecord, with item: NoteSyncItem) {
+        switch item {
+        case .note(let note):
+            // The text and colour are encrypted with the user's iCloud keys, not just stored privately.
+            record.encryptedValues[Field.title] = note.title
+            record.encryptedValues[Field.emoji] = note.emoji
+            record.encryptedValues[Field.content] = note.content
+            record.encryptedValues[Field.tint] = note.tint?.rawValue
+            record[Field.createdAt] = note.createdAt
+            record[Field.updatedAt] = note.updatedAt
+            record[Field.contentUpdatedAt] = note.contentUpdatedAt
+            record[Field.deletedAt] = nil
+        case .tombstone(let tombstone):
+            record.encryptedValues[Field.title] = nil
+            record.encryptedValues[Field.emoji] = nil
+            record.encryptedValues[Field.content] = nil
+            record.encryptedValues[Field.tint] = nil
+            record[Field.createdAt] = nil
+            record[Field.updatedAt] = nil
+            record[Field.contentUpdatedAt] = nil
+            record[Field.deletedAt] = tombstone.deletedAt
+        }
+    }
+
+    static func makeRecord(for item: NoteSyncItem, systemFields: Data?) -> CKRecord {
+        let record = systemFields.flatMap(decodeSystemFields)
+            ?? CKRecord(recordType: recordType, recordID: recordID(for: item.id))
+        populate(record, with: item)
+        return record
+    }
+
+    /// Returns nil for a record that is not one of ours, so it is ignored instead of guessed at.
+    static func item(from record: CKRecord) -> NoteSyncItem? {
+        guard record.recordType == recordType, let id = UUID(uuidString: record.recordID.recordName)
+        else { return nil }
+        if let deletedAt = record[Field.deletedAt] as? Date {
+            return .tombstone(NoteTombstone(id: id, deletedAt: deletedAt))
+        }
+        guard let content = record.encryptedValues[Field.content] as? String,
+              let createdAt = record[Field.createdAt] as? Date
+        else { return nil }
+        let updatedAt = record[Field.updatedAt] as? Date ?? createdAt
+        var emoji = record.encryptedValues[Field.emoji] as? String
+        var body = content
+        let title: String
+        if let stored = record.encryptedValues[Field.title] as? String {
+            title = stored
+        } else {
+            // Saved by a build that kept the title as the body's leading `# ` line.
+            let split = NoteEngine.splitLegacyTitle(from: content)
+            (emoji, title, body) = (split.emoji, split.title, split.body)
+        }
+        return .note(SpotterNote(
+            id: id, emoji: emoji, title: title, content: body, createdAt: createdAt, updatedAt: updatedAt,
+            contentUpdatedAt: record[Field.contentUpdatedAt] as? Date ?? updatedAt,
+            tint: (record.encryptedValues[Field.tint] as? String).flatMap(NoteTint.init(rawValue:))))
+    }
+
+    /// Identifies one version of a Note or deletion. CloudKit keeps dates to the millisecond, so
+    /// dates are rounded first. Otherwise every Note downloaded from the server would look like
+    /// an edit and be uploaded again.
+    static func digest(_ item: NoteSyncItem) -> String {
+        func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded(.down)) }
+        let text: String
+        switch item {
+        case .note(let note):
+            text = "n|\(ms(note.createdAt))|\(ms(note.updatedAt))|\(ms(note.contentUpdatedAt))|"
+                + "\(note.tint?.rawValue ?? "")|\(note.emoji ?? "")|\(note.title.count)|\(note.title)|\(note.content)"
+        case .tombstone(let tombstone):
+            text = "d|\(ms(tombstone.deletedAt))"
+        }
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func encodeSystemFields(of record: CKRecord) -> Data {
+        let coder = NSKeyedArchiver(requiringSecureCoding: true)
+        record.encodeSystemFields(with: coder)
+        coder.finishEncoding()
+        return coder.encodedData
+    }
+
+    static func decodeSystemFields(_ data: Data) -> CKRecord? {
+        guard let coder = try? NSKeyedUnarchiver(forReadingFrom: data) else { return nil }
+        coder.requiresSecureCoding = true
+        defer { coder.finishDecoding() }
+        return CKRecord(coder: coder)
+    }
+}

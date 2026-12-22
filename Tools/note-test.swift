@@ -1,8 +1,5 @@
+import CloudKit
 import Foundation
-
-private final class TrashAttempts: @unchecked Sendable {
-    var count = 0
-}
 
 @main
 struct NoteTests {
@@ -19,49 +16,61 @@ struct NoteTests {
             }
         }
 
-        check("heading title", "Meeting Notes", NoteEngine.title(in: "# Meeting Notes\nAgenda"))
-        check("H1 title can morph", "会议记录", NoteEngine.leadingH1Title(in: "# 会议记录\n正文"))
-        check("plain first line does not morph", nil, NoteEngine.leadingH1Title(in: "会议记录\n正文"))
-        check("H2 does not morph", nil, NoteEngine.leadingH1Title(in: "## 会议记录\n正文"))
-        check("empty H1 does not morph", nil, NoteEngine.leadingH1Title(in: "# \n正文"))
-        check("empty note gains an H1", "# ", NoteEngine.enforcingLeadingH1(in: ""))
-        check(
-            "plain title is promoted to H1", "# Meeting Notes\nAgenda",
-            NoteEngine.enforcingLeadingH1(in: "Meeting Notes\nAgenda"))
-        check(
-            "existing H1 is unchanged", "# Meeting Notes\nAgenda",
-            NoteEngine.enforcingLeadingH1(in: "# Meeting Notes\nAgenda"))
-        check("bare H1 is an empty draft", true, NoteEngine.isEmptyDraft("# \n\t"))
-        check("titled H1 is not an empty draft", false, NoteEngine.isEmptyDraft("# Meeting"))
-        check("title exposes its first Emoji", "📝", NoteEngine.titleEmoji(in: "# 周会 📝 ✅"))
-        check("Emoji is removed from its list label", "周会 ✅", NoteEngine.titleWithoutEmoji(in: "# 周会 📝 ✅"))
-        check("a family stays one Emoji icon", "👨‍👩‍👧‍👦", NoteEngine.titleEmoji(in: "# 👨‍👩‍👧‍👦 Family"))
-        check("a digit is not an Emoji icon", nil, NoteEngine.titleEmoji(in: "# Sprint 1"))
-        check("a flag stays one Emoji icon", "🇨🇳", NoteEngine.titleEmoji(in: "# 🇨🇳 行程"))
-        check("a leading Emoji is the marker", "🛒", NoteEngine.titleEmoji(in: "# 🛒 Groceries"))
-        check("an Emoji after text is the marker", "📝", NoteEngine.titleEmoji(in: "# Meeting notes 📝"))
-        check("a skin tone stays one Emoji marker", "👍🏽", NoteEngine.titleEmoji(in: "# 👍🏽 Done"))
-        check("a keycap stays one Emoji marker", "1️⃣", NoteEngine.titleEmoji(in: "# 1️⃣ First"))
-        check("a joined profession stays one Emoji marker", "🧑‍💻", NoteEngine.titleEmoji(in: "# Work 🧑‍💻 log"))
-        check("a variation-selector Emoji is a marker", "❤️", NoteEngine.titleEmoji(in: "# ❤️ Favourites"))
-        check("title markup does not hide the marker", "🎯", NoteEngine.titleEmoji(in: "# **🎯 Goals**"))
-        check("a title without an Emoji has no marker", nil, NoteEngine.titleEmoji(in: "# Plain title"))
-        check("an empty title has no marker", nil, NoteEngine.titleEmoji(in: "# "))
-        check("only the title supplies the marker", nil, NoteEngine.titleEmoji(in: "# Plain\n🎉 body"))
-        check("a marker is labelled by its title", "🛒 Groceries", NoteEngine.displayTitle(in: "# 🛒 Groceries\n- [ ] Milk"))
-        check("an empty draft is labelled untitled", "Untitled Note", NoteEngine.displayTitle(in: "# "))
-        check("an empty heading over a body is labelled untitled", "Untitled Note", NoteEngine.displayTitle(in: "# \nBody"))
-        check("a bare marker is labelled untitled", "Untitled Note", NoteEngine.displayTitle(in: "#"))
-        check("a tag-like title is not a bare heading", "#inbox", NoteEngine.displayTitle(in: "# #inbox"))
-        check("an empty document is labelled untitled", "Untitled Note", NoteEngine.displayTitle(in: ""))
-        check("todo title", "Ship the plugin", NoteEngine.title(in: "- [ ] Ship the plugin"))
-        check("empty title", "Untitled Note", NoteEngine.title(in: " \n\t"))
-        check(
-            "only first line is title", "Untitled Note",
-            NoteEngine.title(in: "\nSecond line is body"))
-        check(
-            "sidebar excerpt skips title", "First point Second point",
-            NoteEngine.excerpt(in: "# Plan\n- First point\n- Second point"))
+        func legacy(_ markdown: String) -> [String] {
+            let split = NoteEngine.splitLegacyTitle(from: markdown)
+            return [split.emoji ?? "", split.title, split.body]
+        }
+        check("a legacy heading becomes the title", ["", "Meeting Notes", "Agenda"], legacy("# Meeting Notes\nAgenda"))
+        check("a legacy title's Emoji becomes the Emoji", ["📝", "周会 ✅", "正文"], legacy("# 周会 📝 ✅\n正文"))
+        check("a leading Emoji leaves the title clean", ["🛒", "Groceries", "- [ ] Milk"], legacy("# 🛒 Groceries\n- [ ] Milk"))
+        check("the blank line after a legacy heading is dropped", ["", "Plan", "Body"], legacy("# Plan\n\nBody"))
+        check("an empty legacy draft has nothing", ["", "", ""], legacy("# "))
+        check("an empty legacy heading keeps its body", ["", "", "Body"], legacy("# \nBody"))
+        check("title markup is stripped", ["🎯", "Goals", ""], legacy("# **🎯 Goals**"))
+        check("a document without a heading is all body", ["", "", "Plain\nText"], legacy("Plain\nText"))
+        check("an H2 is not a title", ["", "", "## Section"], legacy("## Section"))
+        check("a tag-like title stays text", ["", "#inbox", ""], legacy("# #inbox"))
+        check("a family stays one Emoji", "👨‍👩‍👧‍👦", NoteEngine.firstEmoji(in: "👨‍👩‍👧‍👦 Family"))
+        check("a digit is not an Emoji", nil, NoteEngine.firstEmoji(in: "Sprint 1"))
+        check("a flag stays one Emoji", "🇨🇳", NoteEngine.firstEmoji(in: "🇨🇳 行程"))
+        check("a skin tone stays one Emoji", "👍🏽", NoteEngine.firstEmoji(in: "👍🏽 Done"))
+        check("a keycap stays one Emoji", "1️⃣", NoteEngine.firstEmoji(in: "1️⃣ First"))
+        check("a joined profession stays one Emoji", "🧑‍💻", NoteEngine.firstEmoji(in: "Work 🧑‍💻 log"))
+        check("a variation-selector Emoji counts", "❤️", NoteEngine.firstEmoji(in: "❤️ Favourites"))
+        check("one Emoji is a valid Emoji field", true, NoteEngine.isSingleEmoji("🧭"))
+        check("two Emoji are not", false, NoteEngine.isSingleEmoji("🧭🧭"))
+        check("a letter is not", false, NoteEngine.isSingleEmoji("A"))
+        check("a pasted line break leaves the title one line", "Line one Line two",
+            NoteEngine.normalizedTitle("Line one\nLine two"))
+        check("an untitled Note is labelled untitled", "Untitled Note", SpotterNote(title: "  ").displayTitle)
+        check("a label puts the Emoji first", "🛒 Groceries", SpotterNote(emoji: "🛒", title: "Groceries").label)
+        check("a blank Note is an empty draft", true, SpotterNote(content: " \n\t").isEmptyDraft)
+        check("a titled Note is not", false, SpotterNote(title: "Meeting").isEmptyDraft)
+        check("an Emoji alone is not", false, SpotterNote(emoji: "🧭").isEmptyDraft)
+        check("the excerpt is the body's first lines", "First point Second point",
+            NoteEngine.excerpt(in: "- First point\n- Second point\n- Third"))
+        let catalog = EmojiCatalog.categories.flatMap(\.emoji)
+        check("every catalog Emoji is one valid Emoji", [String](), catalog.filter { !NoteEngine.isSingleEmoji($0) })
+        check("no category repeats an Emoji", true,
+            EmojiCatalog.categories.allSatisfy { Set($0.emoji).count == $0.emoji.count })
+        check("Emoji search reads Unicode names", true, EmojiCatalog.name(of: "🛒").contains("shopping"))
+
+        // Notes saved before titles were separate are split on load.
+        let legacyJSON = Data("""
+            {"version":2,"notes":[{"id":"6F1A1F64-8B0B-4C38-9B57-6B4B6E3E2A11","content":"# 🧭 Trip\\n\\n- Pack",
+            "createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:13:20Z"}]}
+            """.utf8)
+        let legacyDecoder = JSONDecoder()
+        legacyDecoder.dateDecodingStrategy = .iso8601
+        struct LegacyArchive: Decodable { let notes: [SpotterNote] }
+        let legacyLoaded = try! legacyDecoder.decode(LegacyArchive.self, from: legacyJSON).notes[0]
+        check("a legacy Note's Emoji is split out", "🧭", legacyLoaded.emoji)
+        check("a legacy Note's title is split out", "Trip", legacyLoaded.title)
+        check("a legacy Note's body loses its heading", "- Pack", legacyLoaded.content)
+        let reencoder = JSONEncoder()
+        reencoder.dateEncodingStrategy = .iso8601
+        check("a split Note round-trips unchanged", legacyLoaded,
+            try! legacyDecoder.decode(SpotterNote.self, from: try! reencoder.encode(legacyLoaded)))
         check(
             "bullet continues", .continueWith("- "),
             NoteEngine.listContinuation(after: "- first"))
@@ -245,20 +254,28 @@ struct NoteTests {
         check("background switches to lined paper", NoteBackgroundStyle.linedPaper, store.backgroundStyle)
         var titleChanges = 0
         store.onTitlesChanged = { titleChanges += 1 }
-        store.updateSelectedContent("# Persisted\nBody")
+        store.setTitle("Persisted", for: store.selectedID!)
         check("first title enters the launcher index", 1, titleChanges)
-        store.updateSelectedContent("# Persisted\nEdited body")
-        check("body editing leaves the title index alone", 1, titleChanges)
-        store.updateSelectedContent("# Renamed\nBody")
-        check("renaming refreshes the title index", 2, titleChanges)
         store.updateSelectedContent("# Persisted\nBody")
-        check("restored title refreshes the index", 3, titleChanges)
+        check("body editing leaves the title index alone", 1, titleChanges)
+        store.setTitle("Renamed", for: store.selectedID!)
+        check("renaming refreshes the title index", 2, titleChanges)
+        store.setEmoji("📌", for: store.selectedID!)
+        check("a new Emoji refreshes the index", 3, titleChanges)
+        store.setEmoji("not an emoji", for: store.selectedID!)
+        check("an invalid Emoji clears it", nil, store.selectedNote?.emoji)
+        store.setEmoji("📌", for: store.selectedID!)
+        store.setTitle("Persisted\n", for: store.selectedID!)
+        check("a title never holds a line break", "Persisted ", store.selectedNote?.title)
+        store.setTitle("Persisted", for: store.selectedID!)
         check("seven selectable tints", 7, NoteTint.selectable.count)
         check("three transparency presets", 3, NoteTransparency.allCases.count)
         await store.flush()
         let reopened = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
         check("persist count", 1, reopened.notes.count)
         check("persist content", "# Persisted\nBody", reopened.selectedNote?.content)
+        check("persist title", "Persisted", reopened.selectedNote?.title)
+        check("persist Emoji", "📌", reopened.selectedNote?.emoji)
         check("window transparency persists", 0.45, reopened.windowTransparency)
         check("background style persists", NoteBackgroundStyle.linedPaper, reopened.backgroundStyle)
         defaults.set("graph-paper", forKey: "note.background-style")
@@ -289,10 +306,11 @@ struct NoteTests {
         check("a rule sits mid-gap below the descent", 5.0 as CGFloat, NotePaperRules.ruleDepth(descent: 3))
         check("a ruled row adds the paper spacing", 20.0 as CGFloat, NotePaperRules.rowHeight(lineHeight: 16))
 
-        let secondID = reopened.createNote(content: "Second")
+        let secondID = reopened.createNote(title: "Second")
         await reopened.flush()
         check("create selects", secondID, reopened.selectedID)
-        check("create promotes the title", "# Second", reopened.selectedNote?.content)
+        check("create keeps the title apart from the body", ["Second", ""],
+            [reopened.selectedNote?.title ?? "-", reopened.selectedNote?.content ?? "-"])
         let previousNote = reopened.selectAdjacent(.previous)
         check("previous note wraps backward through note order", "# Persisted\nBody", previousNote?.content)
         let nextNote = reopened.selectAdjacent(.next)
@@ -426,7 +444,8 @@ struct NoteTests {
         check(
             "Chinese prose with an equals sign is not an answer", nil,
             NoteEngine.arithmeticAnswer(inLine: "待办＝发布"))
-        check("a Chinese title survives markup stripping", "会议记录", NoteEngine.title(in: "# 会议记录\n正文"))
+        check("a Chinese title survives markup stripping", "会议记录",
+            NoteEngine.splitLegacyTitle(from: "# **会议记录**\n正文").title)
         check(
             "a Chinese checklist continues", .continueWith("- [ ] "),
             NoteEngine.listContinuation(after: "- [ ] 写文档"))
@@ -507,11 +526,24 @@ struct NoteTests {
         strip.updateSelectedContent("# Oldest")
         let oldestID = strip.selectedID!
         stripClock = fixedDate.addingTimeInterval(10)
-        let middleID = strip.createNote(content: "# 🧭 Middle")
+        let middleID = strip.createNote(title: "Middle")
+        strip.setEmoji("🧭", for: middleID)
         stripClock = fixedDate.addingTimeInterval(20)
-        let newestID = strip.createNote(content: "# Newest 🆕")
+        let newestID = strip.createNote(title: "Newest")
+        strip.setEmoji("🆕", for: newestID)
         check("markers run newest first", [newestID, middleID, oldestID], strip.notes.map(\.id))
-        check("each marker comes from its own title", ["🆕", "🧭", nil], strip.notes.map(\.titleEmoji))
+        check("each marker is its own Note's Emoji", ["🆕", "🧭", nil], strip.notes.map(\.emoji))
+        stripClock = fixedDate.addingTimeInterval(25)
+        strip.setEmoji("🧩", for: middleID)
+        check("changing an Emoji does not reorder", [newestID, middleID, oldestID], strip.notes.map(\.id))
+        strip.setTitle("Middle renamed", for: middleID)
+        check("renaming moves the Note to the front", [middleID, newestID, oldestID], strip.notes.map(\.id))
+        strip.setTitle("Middle", for: middleID)
+        // Restore the order the remaining checks expect: newest, middle, oldest.
+        stripClock = fixedDate.addingTimeInterval(26)
+        strip.setTitle("Newest!", for: newestID)
+        strip.setTitle("Newest", for: newestID)
+        strip.select(strip.notes.first { $0.id == newestID }!)
         check("a new Note is the one selected", newestID, strip.selectedID)
         strip.select(strip.notes[2])
         stripClock = fixedDate.addingTimeInterval(30)
@@ -525,7 +557,7 @@ struct NoteTests {
         let stripReopened = NoteStore(fileURL: stripFile, defaults: stripDefaults, now: { stripClock })
         check("the open Note is remembered across launches", newestID, stripReopened.selectedID)
         check("the order is remembered across launches", [oldestID, newestID, middleID], stripReopened.notes.map(\.id))
-        let spareID = strip.createNote(content: "# Spare")
+        let spareID = strip.createNote(title: "Spare")
         strip.select(strip.notes[2])
         strip.delete(strip.notes[0])
         check("deleting another Note leaves the selection alone", newestID, strip.selectedID)
@@ -656,976 +688,91 @@ struct NoteTests {
             deletion("```\n- item\n```", 6))
         check("a caret past the end deletes normally", nil, deletion("- item", 99))
 
-        // ── Notes folder sync: format, naming and reconciliation ────────────────────────────────
-        // Every removal the reconciler can emit must be one of these two provably safe cases.
-        func removalsAreSafe(_ plan: NoteFolderPlan) -> Bool {
-            plan.removals.values.allSatisfy {
-                switch $0 {
-                case .deleted, .redundantDuplicate: true
-                }
-            }
-        }
+        // ── iCloud records ──────────────────────────────────────────────────────────────────────
+        let cloudDate = Date(timeIntervalSince1970: 1_700_000_000.123456)
+        let cloudNote = SpotterNote(
+            emoji: "☁️", title: "云端", content: "Body", createdAt: cloudDate, updatedAt: cloudDate.addingTimeInterval(5),
+            contentUpdatedAt: cloudDate.addingTimeInterval(4), tint: .orange)
+        let noteRecord = NoteCloudRecord.makeRecord(for: .note(cloudNote), systemFields: nil)
+        check("a record is named by the Note's id", cloudNote.id.uuidString, noteRecord.recordID.recordName)
+        check("a record lives in the Notes zone", NoteCloudRecord.zoneID, noteRecord.recordID.zoneID)
+        check("a Note round-trips through its record", NoteSyncItem.note(cloudNote), NoteCloudRecord.item(from: noteRecord))
+        let cloudDeletion = NoteTombstone(id: cloudNote.id, deletedAt: cloudDate.addingTimeInterval(60))
+        NoteCloudRecord.populate(noteRecord, with: .tombstone(cloudDeletion))
+        check("a deletion overwrites the Note's record", NoteSyncItem.tombstone(cloudDeletion),
+            NoteCloudRecord.item(from: noteRecord))
+        check("a deletion clears the Note's text", nil, noteRecord.encryptedValues["content"] as? String)
+        var millisecondNote = cloudNote
+        millisecondNote.updatedAt = Date(timeIntervalSince1970: (cloudNote.updatedAt.timeIntervalSince1970 * 1000).rounded(.down) / 1000)
+        check("CloudKit's millisecond dates are not an edit", NoteCloudRecord.digest(.note(cloudNote)),
+            NoteCloudRecord.digest(.note(millisecondNote)))
+        var editedNote = cloudNote
+        editedNote.content += "!"
+        check("an edit changes the digest", false,
+            NoteCloudRecord.digest(.note(cloudNote)) == NoteCloudRecord.digest(.note(editedNote)))
+        check("a deletion's digest differs from its Note's", false,
+            NoteCloudRecord.digest(.note(cloudNote)) == NoteCloudRecord.digest(.tombstone(cloudDeletion)))
+        let restored = NoteCloudRecord.decodeSystemFields(NoteCloudRecord.encodeSystemFields(of: noteRecord))
+        check("system fields keep the record's identity", noteRecord.recordID, restored?.recordID)
+        let reused = NoteCloudRecord.makeRecord(
+            for: .note(editedNote), systemFields: NoteCloudRecord.encodeSystemFields(of: noteRecord))
+        check("a saved record is reused for the next save", NoteSyncItem.note(editedNote), NoteCloudRecord.item(from: reused))
+        check("a record keeps the Emoji and title apart", ["☁️", "云端", "Body"],
+            NoteCloudRecord.item(from: NoteCloudRecord.makeRecord(for: .note(cloudNote), systemFields: nil)).flatMap {
+                if case .note(let n) = $0 { [n.emoji ?? "", n.title, n.content] } else { nil }
+            } ?? [])
+        let legacyRecord = CKRecord(recordType: NoteCloudRecord.recordType, recordID: NoteCloudRecord.recordID(for: UUID()))
+        legacyRecord.encryptedValues["content"] = "# 🧭 Trip\n- Pack"
+        legacyRecord["createdAt"] = cloudDate
+        let legacyItem = NoteCloudRecord.item(from: legacyRecord)
+        check("a record from before titles were separate is split", ["🧭", "Trip", "- Pack"],
+            legacyItem.flatMap { if case .note(let n) = $0 { [n.emoji ?? "", n.title, n.content] } else { nil } } ?? [])
+        var retitled = cloudNote
+        retitled.title = "改名"
+        check("a new title changes the digest", false,
+            NoteCloudRecord.digest(.note(cloudNote)) == NoteCloudRecord.digest(.note(retitled)))
+        var reEmoji = cloudNote
+        reEmoji.emoji = "🌧️"
+        check("a new Emoji changes the digest", false,
+            NoteCloudRecord.digest(.note(cloudNote)) == NoteCloudRecord.digest(.note(reEmoji)))
+        let foreign = CKRecord(recordType: "Other", recordID: NoteCloudRecord.recordID(for: cloudNote.id))
+        check("a record of another type is ignored", nil, NoteCloudRecord.item(from: foreign))
+        let unnamed = CKRecord(recordType: NoteCloudRecord.recordType,
+            recordID: CKRecord.ID(recordName: "not-a-uuid", zoneID: NoteCloudRecord.zoneID))
+        check("a record not named by a UUID is ignored", nil, NoteCloudRecord.item(from: unnamed))
 
-        let folderClock = fixedDate.addingTimeInterval(1_000)
-        var forkCounter = 0
-        let formatID = UUID(uuidString: "00000000-0000-0000-0000-0000000000FF")!
-        func nextID() -> UUID {
-            forkCounter += 1
-            return UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", forkCounter))!
-        }
-
-        // Round-trip fidelity: the body is the user's Markdown and must come back byte-for-byte.
-        let hostileBody = """
-            # Title
-
-            ---
-            not: front matter
-            ---
-
-            ```
-            ---
-            ```
-            trailing spaces   \u{000D}
-            emoji 👋 and a tab\tinside
-
-            """
-        let roundTripNote = SpotterNote(
-            id: formatID, content: hostileBody, createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(5),
-            contentUpdatedAt: fixedDate.addingTimeInterval(5), tint: .mint)
-        let roundTripFile = NoteFolderDocument.serialize(roundTripNote)
-        switch NoteFolderDocument.parse(roundTripFile, newID: nextID, now: { folderClock }) {
-        case .note(let parsed, let extras):
-            check("a note round-trips its body byte-for-byte", hostileBody, parsed.content)
-            check("a note round-trips its id", roundTripNote.id, parsed.id)
-            check("a note round-trips its tint", NoteTint.mint, parsed.tint)
-            check("a note round-trips created", roundTripNote.createdAt, parsed.createdAt)
-            check("a note round-trips updated", roundTripNote.updatedAt, parsed.updatedAt)
-            check(
-                "a note round-trips content-updated", roundTripNote.contentUpdatedAt,
-                parsed.contentUpdatedAt)
-            check("a Spotter header leaves no extras", [], extras)
-            check(
-                "serialising a parsed note reproduces the file", roundTripFile,
-                NoteFolderDocument.serialize(parsed))
-        default:
-            failures += 1
-            print("FAIL  a serialized note parses back as a note")
-        }
-
-        // Hostile inputs: nothing here may drop a byte the user wrote.
-        func parsedContent(_ text: String) -> String? {
-            switch NoteFolderDocument.parse(text, newID: nextID, now: { folderClock }) {
-            case .note(let note, _): note.content
-            case .adopted(let note): note.content
-            case .ignored: nil
-            }
-        }
-        let plainMarkdown = "# Shopping\n- milk\n"
-        check("a hand-written file becomes a note", plainMarkdown, parsedContent(plainMarkdown))
-        let humanFrontMatter = "---\ntitle: Mine\ntags: [a]\n---\nBody\n"
-        check(
-            "front matter without a spotter id is body, not a header", humanFrontMatter,
-            parsedContent(humanFrontMatter))
-        let unclosed = "---\nspotter-id: \(formatID.uuidString)\nstill open\n"
-        check("an unclosed fence keeps the whole file", unclosed, parsedContent(unclosed))
-        let badID = "---\nspotter-id: not-a-uuid\n---\nBody\n"
-        check("a malformed id keeps the whole file", badID, parsedContent(badID))
-        check("an empty file is not a note", nil, parsedContent(""))
-        check("a whitespace-only file is not a note", nil, parsedContent("  \n\t\n"))
-        let unknownTint = "---\nspotter-id: \(formatID.uuidString)\ntint: chartreuse\n---\nBody"
-        check("an unknown tint keeps the note", "Body", parsedContent(unknownTint))
-        switch NoteFolderDocument.parse(unknownTint, newID: nextID, now: { folderClock }) {
-        case .note(let note, _): check("an unknown tint reads as untinted", nil, note.tint)
-        default:
-            failures += 1
-            print("FAIL  an unknown tint still parses as a note")
-        }
-        let missingDates = "---\nspotter-id: \(formatID.uuidString)\n---\nBody"
-        switch NoteFolderDocument.parse(missingDates, newID: nextID, now: { folderClock }) {
-        case .note(let note, _):
-            check("a header with no dates reads as just-appeared", folderClock, note.updatedAt)
-        default:
-            failures += 1
-            print("FAIL  a header with no dates still parses as a note")
-        }
-        let withExtras = "---\nspotter-id: \(formatID.uuidString)\nauthor: me\n---\nBody"
-        switch NoteFolderDocument.parse(withExtras, newID: nextID, now: { folderClock }) {
-        case .note(let note, let extras):
-            check("a foreign header line is kept", ["author: me"], extras)
-            check(
-                "a foreign header line survives a rewrite", true,
-                NoteFolderDocument.serialize(note, extras: extras).contains("author: me"))
-            check(
-                "a foreign line can never close the block", false,
-                NoteFolderDocument.serialize(note, extras: ["---", "spotter-id: x"])
-                    .contains("spotter-id: x"))
-        default:
-            failures += 1
-            print("FAIL  a foreign header line still parses as a note")
-        }
-
-        let twins = [
-            SpotterNote(id: nextID(), content: "# Same", createdAt: fixedDate),
-            SpotterNote(id: nextID(), content: "# Same", createdAt: fixedDate.addingTimeInterval(1)),
+        // ── Renamed from Jotter: notes and preferences carry over once ─────────────────────────
+        let renameRoot = directory.appendingPathComponent("rename-support", isDirectory: true)
+        let jotterNotes = renameRoot.appendingPathComponent("com.marcusfei.jotter/Notes", isDirectory: true)
+        try! FileManager.default.createDirectory(at: jotterNotes, withIntermediateDirectories: true)
+        try! Data("{\"version\":3,\"notes\":[]}".utf8).write(to: jotterNotes.appendingPathComponent("notes.json"))
+        try! Data("{}".utf8).write(to: jotterNotes.appendingPathComponent("cloudkit-state.json"))
+        let renameSuite = "hexjot.rename.tests.\(UUID().uuidString)"
+        let renameDefaults = UserDefaults(suiteName: renameSuite)!
+        defer { renameDefaults.removePersistentDomain(forName: renameSuite) }
+        let jotterPrefs: [String: Any] = [
+            "note.background-style": "linedPaper", "NSWindow Frame JotterNotes": "1 2 3 4",
+            "note.folder-sync.path": "/old/folder",
         ]
-        let twinNames = NoteFileName.names(for: twins)
-        check("a filename uses the full ID", twins[0].id.uuidString + ".md", twinNames[twins[0].id])
-        check("equal titles keep separate IDs", twins[1].id.uuidString + ".md", twinNames[twins[1].id])
-        check("names do not depend on order", twinNames, NoteFileName.names(for: twins.reversed()))
-        check("an occupied ID is deferred, never suffixed", nil,
-            NoteFileName.names(for: [twins[0]], reserved: [NoteFileName.name(for: twins[0].id).lowercased()])[twins[0].id])
-        var changedTitle = twins[0]
-        changedTitle.content = "# /Very different: title?"
-        check("retitling cannot change a path", twinNames[twins[0].id], NoteFileName.names(for: [changedTitle])[twins[0].id])
-
-        // Reconciliation.
-        let noteA = SpotterNote(
-            id: nextID(), content: "# Alpha\nbody", createdAt: fixedDate, updatedAt: fixedDate)
-        let localOnly = NoteSyncSnapshot(notes: [noteA], tombstones: [])
-
-        // A folder that has never seen this note gets it written, not the note dropped.
-        let emptyFolderPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: []), pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("an empty folder keeps every local note", 1, emptyFolderPlan.snapshot.notes.count)
-        check("an empty folder is written, not read as deletions", 0, emptyFolderPlan.removals.count)
-        check(
-            "a note with no file yet is written", true,
-            emptyFolderPlan.placements.first?.needsWrite == true)
-        check(
-            "a new file gets the ID name", NoteFileName.name(for: noteA.id),
-            emptyFolderPlan.placements.first?.desiredName)
-
-        let blankPlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(
-                notes: [SpotterNote(id: nextID(), content: "  ", createdAt: fixedDate)],
-                tombstones: []),
-            scan: NoteFolderScan(files: []), pass: .steady, newID: nextID, now: { folderClock })
-        check("a blank note writes no file", false, blankPlan.hasFileWork)
-        check("a blank note is still a note", 1, blankPlan.snapshot.notes.count)
-
-        // A file that exists but has not downloaded is present, not gone.
-        let placeholderScan = NoteFolderScan(files: [NoteFolderFile(name: NoteFileName.name(for: noteA.id), contents: nil)])
-        let placeholderPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: placeholderScan, pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("an undownloaded file is deferred", [NoteFileName.name(for: noteA.id)], placeholderPlan.deferred)
-        check("an undownloaded file is never removed", 0, placeholderPlan.removals.count)
-        check("an undownloaded file keeps its local note", 1, placeholderPlan.snapshot.notes.count)
-        check(
-            "an undownloaded file never produces an extra copy", nil,
-            placeholderPlan.placements.first?.desiredName)
-
-        // A missing file is not a deletion; only the ledger is.
-        let liveFile = NoteFolderFile(
-            name: NoteFileName.name(for: noteA.id), contents: NoteFolderDocument.serialize(noteA))
-        let deletion = NoteTombstone(id: noteA.id, deletedAt: fixedDate.addingTimeInterval(30))
-        let deletionPlan = NoteFolderReconciler.plan(
-            local: localOnly,
-            scan: NoteFolderScan(files: [liveFile], ledger: .readable([deletion])),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("a ledger deletion removes the note", 0, deletionPlan.snapshot.notes.count)
-        check("a ledger deletion removes its file", 1, deletionPlan.removals.count)
-        check(
-            "a removal is always an explicit deletion", NoteFolderRemoval.deleted(noteA.id),
-            deletionPlan.removals[NoteFileName.name(for: noteA.id)])
-        check("removals stay provably safe", true, removalsAreSafe(deletionPlan))
-
-        // The other Mac was offline, kept editing, and comes back with its own copy. The deletion
-        // still stands: it is the one unambiguous signal here, and the file is already in the Trash.
-        let revived = SpotterNote(
-            id: noteA.id, content: "# Alpha again", createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(60))
-        let revivePlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [revived], tombstones: []),
-            scan: NoteFolderScan(files: [], ledger: .readable([deletion])),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("an edit after the deletion does not outlive it", 0, revivePlan.snapshot.notes.count)
-        check("the ledger keeps a tombstone an edit tried to beat", 1, revivePlan.snapshot.tombstones.count)
-        check("a deletion nothing changed rewrites no ledger", nil, revivePlan.ledger)
-        check("a returning Mac writes no file for a deleted note", 0, revivePlan.placements.count)
-
-        // Same thing with the file still there: it is removed, not written back.
-        let revivedFile = NoteFolderFile(
-            name: "Alpha.md", contents: NoteFolderDocument.serialize(revived))
-        let reviveWithFilePlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [revived], tombstones: []),
-            scan: NoteFolderScan(files: [revivedFile], ledger: .readable([deletion])),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("a resurrected file is removed", 1, reviveWithFilePlan.removals.count)
-        check(
-            "and removed as the explicit deletion it is", NoteFolderRemoval.deleted(noteA.id),
-            reviveWithFilePlan.removals["Alpha.md"])
-        check("removals stay provably safe for a late edit", true, removalsAreSafe(reviveWithFilePlan))
-
-        // An unreadable ledger is never rewritten and never deletes anything.
-        let blindPlan = NoteFolderReconciler.plan(
-            local: localOnly,
-            scan: NoteFolderScan(files: [liveFile], ledger: .unavailable),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("an unreadable ledger is left alone", nil, blindPlan.ledger)
-        check("an unreadable ledger deletes nothing", 0, blindPlan.removals.count)
-        check("an unreadable ledger keeps every note", 1, blindPlan.snapshot.notes.count)
-
-        // A retitle updates the same ID file without any move or removal.
-        let retitled = SpotterNote(
-            id: noteA.id, content: "# Beta\nbody", createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(90))
-        let retitlePlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [retitled], tombstones: []),
-            scan: NoteFolderScan(files: [liveFile]), pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("a retitle never moves the file", false, retitlePlan.placements.first?.needsMove == true)
-        check("a retitle keeps the same file", NoteFileName.name(for: noteA.id), retitlePlan.placements.first?.currentName)
-        check(
-            "a retitle keeps the ID path", NoteFileName.name(for: noteA.id),
-            retitlePlan.placements.first?.desiredName)
-        check("a retitle removes nothing", 0, retitlePlan.removals.count)
-
-        // Two files under one id.
-        let identicalTwin = NoteFolderFile(
-            name: "Alpha copy.md", contents: NoteFolderDocument.serialize(noteA))
-        let duplicatePlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: [liveFile, identicalTwin]),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("an identical duplicate collapses to one note", 1, duplicatePlan.snapshot.notes.count)
-        check("exactly one of the two files is removed", 1, duplicatePlan.removals.count)
-        check(
-            "the removed copy is the redundant one",
-            [NoteFolderRemoval.redundantDuplicate(noteA.id)], Array(duplicatePlan.removals.values))
-        check(
-            "the survivor still takes the canonical name", NoteFileName.name(for: noteA.id),
-            duplicatePlan.placements.first?.desiredName)
-        check("removals stay provably safe for duplicates", true, removalsAreSafe(duplicatePlan))
-
-        let unicodeNote = SpotterNote(id: nextID(), content: "# Caf\u{00E9}", createdAt: fixedDate)
-        let unicodeRaw = NoteFolderDocument.serialize(unicodeNote)
-        let unicodePlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [unicodeNote], tombstones: []),
-            scan: NoteFolderScan(files: [
-                NoteFolderFile(name: NoteFileName.name(for: unicodeNote.id), contents: unicodeRaw),
-                NoteFolderFile(name: "Unicode copy.md", contents: unicodeRaw.replacingOccurrences(of: "\u{00E9}", with: "e\u{0301}")),
-            ]), pass: .steady, newID: nextID, now: { folderClock })
-        check("equivalent Unicode with different bytes is not removed", 0, unicodePlan.removals.count)
-
-        let divergentTwin = NoteFolderFile(
-            name: "Alpha copy.md",
-            contents: NoteFolderDocument.serialize(
-                SpotterNote(
-                    id: noteA.id, content: "# Alpha\ndifferent", createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(1))))
-        // In steady state a second file under one id is a filesystem race — iCloud delivering a
-        // retitle's create and delete in either order — not a second version. The newer file is the
-        // note; the other is left where it is, so replication can finish clearing it.
-        let forkPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: [liveFile, divergentTwin]),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("a divergent duplicate id stays one note", 1, forkPlan.snapshot.notes.count)
-        check("a divergent duplicate removes nothing", 0, forkPlan.removals.count)
-        check("a divergent duplicate forks nothing in steady state", 0, forkPlan.forked.count)
-        check("the newer of the two files is the note", "# Alpha\ndifferent", forkPlan.snapshot.notes.first?.content)
-        check("the divergent canonical file is not overwritten", nil, forkPlan.placements.first?.desiredName)
-
-        // The adoption pass still keeps both, for the reason `NoteFolderPass` gives.
-        let forkAdoptionPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: [liveFile, divergentTwin]),
-            pass: .adoption, newID: nextID, now: { folderClock })
-        check("the first pass keeps both texts", 2, forkAdoptionPlan.snapshot.notes.count)
-        check("the first pass reports the fork", 1, forkAdoptionPlan.forked.count)
-        check("the first pass removes nothing", 0, forkAdoptionPlan.removals.count)
-
-        // ── The 1.5.29 resurrection: a fork must never launder a tombstone ───────────────────────
-        // Deleting a note while the folder still holds two files under its id used to mint a fresh
-        // id for the losing text. A fresh id has no tombstone, so the note came straight back and
-        // could never be deleted again.
-        let racedDeletion = NoteTombstone(id: noteA.id, deletedAt: fixedDate.addingTimeInterval(300))
-        let launderPlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [], tombstones: [racedDeletion]),
-            scan: NoteFolderScan(
-                files: [liveFile, divergentTwin], ledger: .readable([racedDeletion])),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check("a deletion beats a contested pair", 0, launderPlan.snapshot.notes.count)
-        check("neither file is forked back to life", 0, launderPlan.forked.count)
-        check("both files of the deleted id are removed", 2, launderPlan.removals.count)
-        check("removals stay provably safe when a pair is deleted", true, removalsAreSafe(launderPlan))
-        check("nothing is written back", 0, launderPlan.placements.count)
-
-        // The same on the once-per-Mac pass, which forks freely but never past a tombstone.
-        let launderAdoptionPlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [], tombstones: [racedDeletion]),
-            scan: NoteFolderScan(
-                files: [liveFile, divergentTwin], ledger: .readable([racedDeletion])),
-            pass: .adoption, newID: nextID, now: { folderClock })
-        check("the first pass cannot launder a tombstone either", 0, launderAdoptionPlan.snapshot.notes.count)
-        check("and forks nothing past it", 0, launderAdoptionPlan.forked.count)
-
-        // A tombstoned note whose file reappears from the other Mac stays deleted.
-        let reappeared = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [], tombstones: [racedDeletion]),
-            scan: NoteFolderScan(files: [liveFile]), pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("a reappearing file does not revive its note", 0, reappeared.snapshot.notes.count)
-        check("a reappearing file is removed again", 1, reappeared.removals.count)
-        check(
-            "the deletion is published to the ledger", [racedDeletion], reappeared.ledger)
-
-        // A retitle observed mid-move: the two-step move's `~<uuid>.md` half and the new name reach
-        // the other Mac together. One note, no fork, and the stray half is left alone.
-        let retitledNote = SpotterNote(
-            id: noteA.id, content: "# Alpha renamed\nbody", createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(120))
-        let midMoveScan = NoteFolderScan(files: [
-            NoteFolderFile(
-                name: NoteFolderFormat.temporaryName(for: noteA.id),
-                contents: NoteFolderDocument.serialize(noteA)),
-            NoteFolderFile(
-                name: "Alpha renamed.md", contents: NoteFolderDocument.serialize(retitledNote)),
-        ])
-        let midMovePlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: midMoveScan, pass: .steady, newID: nextID, now: { folderClock })
-        check("a retitle seen mid-move stays one note", 1, midMovePlan.snapshot.notes.count)
-        check("a retitle seen mid-move forks nothing", 0, midMovePlan.forked.count)
-        check("a retitle seen mid-move removes nothing", 0, midMovePlan.removals.count)
-        check("a retitle seen mid-move settles on the new title", "Alpha renamed", midMovePlan.snapshot.notes.first?.title)
-        check("a legacy retitle is migrated to its ID", true, midMovePlan.placements.first?.needsMove == true)
-
-        // And the plain shape of the same race: both names present, one id, no marker.
-        let midRetitleScan = NoteFolderScan(files: [
-            liveFile,
-            NoteFolderFile(
-                name: "Alpha renamed.md", contents: NoteFolderDocument.serialize(retitledNote)),
-        ])
-        let midRetitlePlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: midRetitleScan, pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("both names of one retitle stay one note", 1, midRetitlePlan.snapshot.notes.count)
-        check("both names of one retitle fork nothing", 0, midRetitlePlan.forked.count)
-        check("both names of one retitle ask for no file work", false, midRetitlePlan.hasFileWork)
-
-        // An ordinary two-Mac edit collision still merges rather than duplicating.
-        let myEdit = SpotterNote(
-            id: noteA.id, content: "# Alpha\nmine", createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(400))
-        let theirEdit = NoteFolderFile(
-            name: "Alpha.md",
-            contents: NoteFolderDocument.serialize(
-                SpotterNote(
-                    id: noteA.id, content: "# Alpha\ntheirs", createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(500))))
-        let collisionPlan = NoteFolderReconciler.plan(
-            local: NoteSyncSnapshot(notes: [myEdit], tombstones: []),
-            scan: NoteFolderScan(files: [theirEdit]), pass: .steady, newID: nextID,
-            now: { folderClock })
-        check("an ordinary edit collision merges", 1, collisionPlan.snapshot.notes.count)
-        check("an ordinary edit collision duplicates nothing", 0, collisionPlan.forked.count)
-        check(
-            "the newer edit wins an ordinary collision", "# Alpha\ntheirs",
-            collisionPlan.snapshot.notes.first?.content)
-
-        // The first pass after a folder is adopted keeps both sides; every pass after it merges.
-        let writtenHere = "# Alpha\nwritten here"
-        let writtenThere = "# Alpha\nwritten on the other Mac"
-        let divergedLocally = NoteSyncSnapshot(
-            notes: [
-                SpotterNote(
-                    id: noteA.id, content: writtenHere, createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(200))
-            ], tombstones: [])
-        let divergedFile = NoteFolderFile(
-            name: "Alpha.md",
-            contents: NoteFolderDocument.serialize(
-                SpotterNote(
-                    id: noteA.id, content: writtenThere, createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(100))))
-        let adoptionPlan = NoteFolderReconciler.plan(
-            local: divergedLocally, scan: NoteFolderScan(files: [divergedFile]), pass: .adoption,
-            newID: nextID, now: { folderClock })
-        check(
-            "the first pass keeps both sides of a divergence", 2, adoptionPlan.snapshot.notes.count)
-        check("the first pass reports the loser as a fork", 1, adoptionPlan.forked.count)
-        check(
-            "the first pass keeps this Mac's text", true,
-            adoptionPlan.snapshot.notes.contains { $0.content == writtenHere })
-        check(
-            "the first pass keeps the folder's text", true,
-            adoptionPlan.snapshot.notes.contains { $0.content == writtenThere })
-        check("the first pass removes nothing", 0, adoptionPlan.removals.count)
-        check("both sides of a divergence get a file", 2, adoptionPlan.placements.count)
-        check("removals stay provably safe on the first pass", true, removalsAreSafe(adoptionPlan))
-
-        let steadyPlan = NoteFolderReconciler.plan(
-            local: divergedLocally, scan: NoteFolderScan(files: [divergedFile]), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check("a steady pass still merges to one note", 1, steadyPlan.snapshot.notes.count)
-        check(
-            "a steady pass lets the newer edit win", writtenHere,
-            steadyPlan.snapshot.notes.first?.content)
-        check("a steady pass forks nothing", 0, steadyPlan.forked.count)
-
-        // The other direction: the folder is newer, so the copy on this Mac is the one forked.
-        let folderIsNewer = NoteFolderFile(
-            name: "Alpha.md",
-            contents: NoteFolderDocument.serialize(
-                SpotterNote(
-                    id: noteA.id, content: writtenThere, createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(400))))
-        let losingLocalPlan = NoteFolderReconciler.plan(
-            local: divergedLocally, scan: NoteFolderScan(files: [folderIsNewer]), pass: .adoption,
-            newID: nextID, now: { folderClock })
-        check(
-            "a local copy that loses the first pass is kept too", 2,
-            losingLocalPlan.snapshot.notes.count)
-        check(
-            "the winning file stays where it is", "Alpha.md",
-            losingLocalPlan.placements.first { $0.id == noteA.id }?.currentName)
-        check(
-            "the forked text gets a file of its own", 1,
-            losingLocalPlan.placements.filter { $0.currentName == nil }.count)
-
-        // Nothing differs, so the first pass must not manufacture a duplicate.
-        let identicalAdoptionPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: [liveFile]), pass: .adoption,
-            newID: nextID, now: { folderClock })
-        check(
-            "the first pass keeps one note when nothing differs", 1,
-            identicalAdoptionPlan.snapshot.notes.count)
-        check(
-            "the first pass forks nothing when nothing differs", 0,
-            identicalAdoptionPlan.forked.count)
-        check(
-            "the first pass writes nothing when nothing differs", false,
-            identicalAdoptionPlan.hasFileWork)
-
-        // An empty folder has no divergence to keep, so both passes must plan the same thing.
-        let emptyAdoptionPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: []), pass: .adoption, newID: nextID,
-            now: { folderClock })
-        check("an empty folder plans the same either way", emptyFolderPlan, emptyAdoptionPlan)
-
-        // An explicit deletion is a decision, not a divergence: the first pass must not undo it.
-        let lateDeletion = NoteTombstone(id: noteA.id, deletedAt: fixedDate.addingTimeInterval(500))
-        let deletedDivergencePlan = NoteFolderReconciler.plan(
-            local: localOnly,
-            scan: NoteFolderScan(files: [divergedFile], ledger: .readable([lateDeletion])),
-            pass: .adoption, newID: nextID, now: { folderClock })
-        check(
-            "a won deletion survives the first pass", 0, deletedDivergencePlan.snapshot.notes.count)
-        check("a won deletion is never forked back to life", 0, deletedDivergencePlan.forked.count)
-
-        // An external editor changes the body without touching the header.
-        let externallyEdited = NoteFolderFile(
-            name: "Alpha.md",
-            contents: NoteFolderDocument.serialize(
-                SpotterNote(
-                    id: noteA.id, content: "# Alpha\nedited in BBEdit", createdAt: fixedDate,
-                    updatedAt: fixedDate)),
-            modifiedAt: fixedDate.addingTimeInterval(500))
-        let externalPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: NoteFolderScan(files: [externallyEdited]),
-            pass: .steady, newID: nextID, now: { folderClock })
-        check(
-            "an outside edit is not overwritten", "# Alpha\nedited in BBEdit",
-            externalPlan.snapshot.notes.first?.content)
-
-        // A hand-written file joins the folder as a note without disturbing anything else.
-        let strayScan = NoteFolderScan(files: [
-            liveFile,
-            NoteFolderFile(name: "scratch.md", contents: "just some thoughts"),
-            NoteFolderFile(name: "empty.md", contents: "\n\n"),
-            NoteFolderFile(name: "readme.txt", contents: "not a note"),
-        ])
-        let strayPlan = NoteFolderReconciler.plan(
-            local: localOnly, scan: strayScan, pass: .steady, newID: nextID, now: { folderClock })
-        check("a stray Markdown file is adopted", 2, strayPlan.snapshot.notes.count)
-        check("a blank stray file is left alone", true, strayPlan.deferred.contains("empty.md"))
-        check("nothing stray is ever removed", 0, strayPlan.removals.count)
-
-        // ── Notes folder sync: a real temporary directory ───────────────────────────────────────
-        let folder = directory.appendingPathComponent("notes-folder", isDirectory: true)
-        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let trashFolder = directory.appendingPathComponent("test-trash", isDirectory: true)
-        try! FileManager.default.createDirectory(at: trashFolder, withIntermediateDirectories: true)
-        let io = NoteFolderIO(trash: { url in
-            try FileManager.default.moveItem(at: url, to: trashFolder.appendingPathComponent(UUID().uuidString + ".md"))
-        })
-
-        let liveNote = SpotterNote(
-            id: nextID(), content: hostileBody, createdAt: fixedDate, updatedAt: fixedDate,
-            contentUpdatedAt: fixedDate, tint: .blue)
-        var diskLocal = NoteSyncSnapshot(notes: [liveNote], tombstones: [])
-        var diskPlan = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        try! await io.apply(diskPlan, in: folder)
-        check(
-            "the note reaches the folder under its ID", true,
-            FileManager.default.fileExists(atPath: folder.appendingPathComponent(NoteFileName.name(for: liveNote.id)).path))
-
-        let reread = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check("a written folder needs no further work", false, reread.hasFileWork)
-        check("a written folder changes no note", diskLocal.notes, reread.snapshot.notes)
-        check(
-            "the body survives the real write and read", hostileBody,
-            reread.snapshot.notes.first?.content)
-        check(
-            "the tint survives the real write and read", NoteTint.blue,
-            reread.snapshot.notes.first?.tint)
-
-        // A retitle updates the same ID path.
-        let renamedNote = SpotterNote(
-            id: liveNote.id, content: "# Renamed\nbody", createdAt: fixedDate,
-            updatedAt: fixedDate.addingTimeInterval(120),
-            contentUpdatedAt: fixedDate.addingTimeInterval(120), tint: .blue)
-        diskLocal = NoteSyncSnapshot(notes: [renamedNote], tombstones: [])
-        diskPlan = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        try! await io.apply(diskPlan, in: folder)
-        let afterRename = try! FileManager.default.contentsOfDirectory(atPath: folder.path)
-            .filter { $0.hasSuffix(".md") }.sorted()
-        check("a retitle leaves exactly one file", [NoteFileName.name(for: liveNote.id)], afterRename)
-
-        // A file dropped into the folder by hand becomes a note on the next pass.
-        try! "# Dropped in\nby hand".write(
-            to: folder.appendingPathComponent("dropped.md"), atomically: true, encoding: .utf8)
-        diskPlan = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        try! await io.apply(diskPlan, in: folder)
-        check("a dropped file becomes a note", 2, diskPlan.snapshot.notes.count)
-        diskLocal = diskPlan.snapshot
-        check(
-            "an adopted file is migrated to its ID", true,
-            FileManager.default.fileExists(
-                atPath: folder.appendingPathComponent(NoteFileName.name(for: diskLocal.notes.first { $0.content.hasPrefix("# Dropped in") }!.id)).path))
-        let adoptedRoundTrip = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check("an adopted file settles immediately", false, adoptedRoundTrip.hasFileWork)
-        check(
-            "an adopted file keeps its text", "# Dropped in\nby hand",
-            adoptedRoundTrip.snapshot.notes.first { $0.content.hasPrefix("# Dropped in") }?.content)
-
-        // Deleting a note removes its file and records the deletion in the ledger.
-        let deletedNote = diskLocal.notes.first { $0.content.hasPrefix("# Dropped in") }!
-        diskLocal = NoteSyncSnapshot(
-            notes: diskLocal.notes.filter { $0.id != deletedNote.id },
-            tombstones: [
-                NoteTombstone(id: deletedNote.id, deletedAt: folderClock.addingTimeInterval(300))
-            ])
-        diskPlan = NoteFolderReconciler.plan(
-            local: diskLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        try! await io.apply(diskPlan, in: folder)
-        check(
-            "a deleted note's file goes away", false,
-            FileManager.default.fileExists(
-                atPath: folder.appendingPathComponent(NoteFileName.name(for: deletedNote.id)).path))
-        check(
-            "the deletion is recorded in the ledger", true,
-            FileManager.default.fileExists(
-                atPath: folder.appendingPathComponent(NoteFolderFormat.ledgerFileName).path))
-
-        // A second Mac reading that folder learns the deletion and does not resurrect the note.
-        let otherMac = NoteSyncSnapshot(notes: [deletedNote, renamedNote], tombstones: [])
-        let otherPlan = NoteFolderReconciler.plan(
-            local: otherMac, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check("another Mac applies the deletion", 1, otherPlan.snapshot.notes.count)
-        check(
-            "another Mac keeps the surviving note", renamedNote.id, otherPlan.snapshot.notes.first?.id)
-
-        // ── The 1.5.29 resurrection, over the real folder ────────────────────────────────────────
-        // A retitle in flight: iCloud has delivered the new name while the old one is still there,
-        // both carrying one id. This used to fork the older text to a fresh identifier — a note per
-        // title state — and then let a deletion be laundered through that fresh identifier.
-        let racedID = nextID()
-        let racedBefore = SpotterNote(
-            id: racedID, content: "# Disney\nplan", createdAt: fixedDate,
-            updatedAt: folderClock.addingTimeInterval(10),
-            contentUpdatedAt: folderClock.addingTimeInterval(10))
-        let racedAfter = SpotterNote(
-            id: racedID, content: "# Disney trip\nplan", createdAt: fixedDate,
-            updatedAt: folderClock.addingTimeInterval(20),
-            contentUpdatedAt: folderClock.addingTimeInterval(20))
-        try! NoteFolderDocument.serialize(racedBefore).write(
-            to: folder.appendingPathComponent("Disney.md"), atomically: true, encoding: .utf8)
-        try! NoteFolderDocument.serialize(racedAfter).write(
-            to: folder.appendingPathComponent("Disney trip.md"), atomically: true, encoding: .utf8)
-        var racedLocal = NoteSyncSnapshot(
-            notes: diskLocal.notes + [racedBefore], tombstones: diskLocal.tombstones)
-        var racedPlan = NoteFolderReconciler.plan(
-            local: racedLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check(
-            "an in-flight retitle on disk makes no second note", 1,
-            racedPlan.snapshot.notes.filter { $0.title.hasPrefix("Disney") }.count)
-        check("an in-flight retitle on disk forks nothing", 0, racedPlan.forked.count)
-        try! await io.apply(racedPlan, in: folder)
-        check(
-            "and the file it did not choose is left alone", true,
-            FileManager.default.fileExists(atPath: folder.appendingPathComponent("Disney.md").path))
-
-        // Now delete it while the folder still holds that contested pair.
-        racedLocal = NoteSyncSnapshot(
-            notes: racedPlan.snapshot.notes.filter { $0.id != racedID },
-            tombstones: racedPlan.snapshot.tombstones
-                + [NoteTombstone(id: racedID, deletedAt: folderClock.addingTimeInterval(600))])
-        racedPlan = NoteFolderReconciler.plan(
-            local: racedLocal, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        try! await io.apply(racedPlan, in: folder)
-        check("deleting a contested note forks nothing", 0, racedPlan.forked.count)
-        let survivingDisneyFiles = try! FileManager.default.contentsOfDirectory(atPath: folder.path)
-            .filter { $0.hasPrefix("Disney") }.sorted()
-        check("both legacy files of the deleted note are gone", [String](), survivingDisneyFiles)
-        check("the deleted ID file is gone", false,
-            FileManager.default.fileExists(atPath: folder.appendingPathComponent(NoteFileName.name(for: racedID)).path))
-
-        // The deletion sticks: a pass over the folder brings nothing back.
-        let settled = NoteFolderReconciler.plan(
-            local: racedPlan.snapshot, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check("the deleted note does not come back", 0, settled.snapshot.notes.filter { $0.title.hasPrefix("Disney") }.count)
-        check("the deleted note needs no further file work", false, settled.hasFileWork)
-
-        // And the other Mac, offline through all of that, comes back with its own edited copy.
-        let staleMac = NoteSyncSnapshot(
-            notes: [
-                SpotterNote(
-                    id: racedID, content: "# Disney trip\nplan, edited offline",
-                    createdAt: fixedDate, updatedAt: folderClock.addingTimeInterval(900),
-                    contentUpdatedAt: folderClock.addingTimeInterval(900))
-            ], tombstones: [])
-        let staleMacPlan = NoteFolderReconciler.plan(
-            local: staleMac, scan: try! await io.scan(folder: folder), pass: .steady,
-            newID: nextID, now: { folderClock })
-        check(
-            "an offline Mac applies the deletion instead of undoing it", false,
-            staleMacPlan.snapshot.notes.contains { $0.id == racedID })
-        check(
-            "an offline Mac writes no file for it", false,
-            staleMacPlan.placements.contains { $0.id == racedID })
-        check("an offline Mac forks nothing", 0, staleMacPlan.forked.count)
-
-        // Migration and ordinary edits must never use the Trash as a version store.
-        let migrationFolder = directory.appendingPathComponent("id-migration", isDirectory: true)
-        try! FileManager.default.createDirectory(at: migrationFolder, withIntermediateDirectories: true)
-        func trashCount() -> Int { (try! FileManager.default.contentsOfDirectory(atPath: trashFolder.path)).count }
-        func planFor(_ snapshot: NoteSyncSnapshot, in folder: URL) async -> NoteFolderPlan {
-            NoteFolderReconciler.plan(local: snapshot, scan: try! await io.scan(folder: folder),
-                pass: .steady, newID: nextID, now: { folderClock })
-        }
-        var migrating = SpotterNote(id: nextID(), content: "# Legacy title\nkeep me", createdAt: fixedDate, tint: .green)
-        let legacyURL = migrationFolder.appendingPathComponent("Legacy title.md")
-        let stableURL = migrationFolder.appendingPathComponent(NoteFileName.name(for: migrating.id))
-        let extras = ["author: original"]
-        try! NoteFolderDocument.serialize(migrating, extras: extras).write(to: legacyURL, atomically: true, encoding: .utf8)
-        let trashBeforeMigration = trashCount()
-        var migrationLocal = NoteSyncSnapshot(notes: [migrating], tombstones: [])
-        let migrationPlan = await planFor(migrationLocal, in: migrationFolder)
-        check("a legacy file migrates without a deletion", 0, migrationPlan.removals.count)
-        try! await io.apply(migrationPlan, in: migrationFolder)
-        check("migration preserves every file byte", NoteFolderDocument.serialize(migrating, extras: extras), try! String(contentsOf: stableURL, encoding: .utf8))
-        check("migration removes the old name by moving it", false, FileManager.default.fileExists(atPath: legacyURL.path))
-        check("migration produces no trash", trashBeforeMigration, trashCount())
-        check("migration only happens once", false, (await planFor(migrationLocal, in: migrationFolder)).hasFileWork)
-        for index in 1...12 {
-            migrating.content = "# Retitle \(index)\nkeep me"
-            migrating.updatedAt = fixedDate.addingTimeInterval(Double(index))
-            migrating.contentUpdatedAt = migrating.updatedAt
-            migrationLocal = NoteSyncSnapshot(notes: [migrating], tombstones: [])
-            let plan = await planFor(migrationLocal, in: migrationFolder)
-            check("retitle \(index) has no move", false, plan.placements.contains(where: \.needsMove))
-            check("retitle \(index) has no deletion", 0, plan.removals.count)
-            try! await io.apply(plan, in: migrationFolder)
-        }
-        check("repeated retitles keep exactly one ID file", [stableURL.lastPathComponent], try! FileManager.default.contentsOfDirectory(atPath: migrationFolder.path))
-        check("repeated retitles produce no trash", trashBeforeMigration, trashCount())
-        check("retitles preserve extra header fields", true, (try! String(contentsOf: stableURL, encoding: .utf8)).contains("author: original"))
-
-        let copyURL = migrationFolder.appendingPathComponent("Legacy copy.md")
-        try! FileManager.default.copyItem(at: stableURL, to: copyURL)
-        let cleanupPlan = await planFor(migrationLocal, in: migrationFolder)
-        check("an identical copy has a cleanup reason", NoteFolderRemoval.redundantDuplicate(migrating.id), cleanupPlan.removals[copyURL.lastPathComponent])
-        try! await io.apply(cleanupPlan, in: migrationFolder)
-        check("identical-copy cleanup bypasses Trash", trashBeforeMigration, trashCount())
-        check("identical-copy cleanup preserves the survivor", NoteFolderDocument.serialize(migrating, extras: extras), try! String(contentsOf: stableURL, encoding: .utf8))
-
-        try! NoteFolderDocument.serialize(migrating, extras: ["author: different"]).write(to: copyURL, atomically: true, encoding: .utf8)
-        let extrasPlan = await planFor(migrationLocal, in: migrationFolder)
-        check("different foreign metadata is not redundant", 0, extrasPlan.removals.count)
-        let metadataAdoption = NoteFolderReconciler.plan(local: migrationLocal,
-            scan: try! await io.scan(folder: migrationFolder), pass: .adoption, newID: nextID, now: { folderClock })
-        check("metadata-only differences do not fork notes", 0, metadataAdoption.forked.count)
-        try! FileManager.default.removeItem(at: copyURL)
-
-        // Revalidate under folder coordination before any write, move or permanent duplicate cleanup.
-        try! FileManager.default.copyItem(at: stableURL, to: copyURL)
-        let staleCleanup = await planFor(migrationLocal, in: migrationFolder)
-        let changedCopy = "# Edited after the scan\nunique writing"
-        try! changedCopy.write(to: copyURL, atomically: true, encoding: .utf8)
-        var refusedStaleCleanup = false
-        do { try await io.apply(staleCleanup, in: migrationFolder) }
-        catch NoteFolderIO.Failure.changedDuringSync { refusedStaleCleanup = true }
-        catch { failures += 1; print("FAIL unexpected cleanup error: \(error)") }
-        check("a changed duplicate aborts cleanup", true, refusedStaleCleanup)
-        check("a changed duplicate keeps its new bytes", changedCopy, try! String(contentsOf: copyURL, encoding: .utf8))
-        try! FileManager.default.removeItem(at: copyURL)
-
-        try! FileManager.default.moveItem(at: stableURL, to: legacyURL)
-        let occupiedPlan = await planFor(migrationLocal, in: migrationFolder)
-        try! "# Arrived after scan".write(to: stableURL, atomically: true, encoding: .utf8)
-        var refusedOccupied = false
-        do { try await io.apply(occupiedPlan, in: migrationFolder) }
-        catch NoteFolderIO.Failure.changedDuringSync { refusedOccupied = true }
-        catch { failures += 1; print("FAIL unexpected occupied-path error: \(error)") }
-        check("migration refuses a newly occupied ID path", true, refusedOccupied)
-        check("a newly occupied ID path stays untouched", "# Arrived after scan", try! String(contentsOf: stableURL, encoding: .utf8))
-        check("failed migration preserves its source", true, FileManager.default.fileExists(atPath: legacyURL.path))
-        try! FileManager.default.removeItem(at: stableURL)
-        try! await io.apply(await planFor(migrationLocal, in: migrationFolder), in: migrationFolder)
-
-        let deleteID = NoteTombstone(id: migrating.id, deletedAt: folderClock)
-        let deleteLocal = NoteSyncSnapshot(notes: [], tombstones: [deleteID])
-        let failedTrash = NoteFolderIO(trash: { _ in throw CocoaError(.fileWriteNoPermission) })
-        var refusedTrash = false
-        do { try await failedTrash.apply(await planFor(deleteLocal, in: migrationFolder), in: migrationFolder) }
-        catch { refusedTrash = true }
-        check("Trash failure remains a failure", true, refusedTrash)
-        check("Trash failure never permanently deletes a note", true, FileManager.default.fileExists(atPath: stableURL.path))
-        check("deletion intent precedes removing its file", .readable([deleteID]), try! await io.scan(folder: migrationFolder).ledger)
-        try! await io.apply(await planFor(deleteLocal, in: migrationFolder), in: migrationFolder)
-        check("an explicit deletion uses Trash exactly once", trashBeforeMigration + 1, trashCount())
-        check("an explicit deletion leaves no ID file", false, FileManager.default.fileExists(atPath: stableURL.path))
-        check("a completed deletion is idempotent", false, (await planFor(deleteLocal, in: migrationFolder)).hasFileWork)
-
-        let emptyDraft = SpotterNote(id: nextID(), content: "# ", createdAt: fixedDate)
-        let emptyDraftPlan = await planFor(NoteSyncSnapshot(notes: [emptyDraft], tombstones: [deleteID]), in: migrationFolder)
-        check("an empty H1 draft writes no file", 0, emptyDraftPlan.placements.count)
-        check("an empty H1 draft creates no file work", false, emptyDraftPlan.hasFileWork)
-        let emptyDeleted = NoteSyncSnapshot(notes: [], tombstones: [deleteID,
-            NoteTombstone(id: emptyDraft.id, deletedAt: folderClock)])
-        try! await io.apply(await planFor(emptyDeleted, in: migrationFolder), in: migrationFolder)
-        check("closing an empty draft creates no trash", trashBeforeMigration + 1, trashCount())
-
-        // Even malformed legacy filenames can be swapped without replacing either note.
-        let swapFolder = directory.appendingPathComponent("id-swap", isDirectory: true)
-        try! FileManager.default.createDirectory(at: swapFolder, withIntermediateDirectories: true)
-        let firstSwap = SpotterNote(id: nextID(), content: "# First", createdAt: fixedDate)
-        let secondSwap = SpotterNote(id: nextID(), content: "# Second", createdAt: fixedDate)
-        let firstURL = swapFolder.appendingPathComponent(NoteFileName.name(for: firstSwap.id))
-        let secondURL = swapFolder.appendingPathComponent(NoteFileName.name(for: secondSwap.id))
-        try! NoteFolderDocument.serialize(firstSwap).write(to: secondURL, atomically: true, encoding: .utf8)
-        try! NoteFolderDocument.serialize(secondSwap).write(to: firstURL, atomically: true, encoding: .utf8)
-        let swapLocal = NoteSyncSnapshot(notes: [firstSwap, secondSwap], tombstones: [])
-        try! await io.apply(await planFor(swapLocal, in: swapFolder), in: swapFolder)
-        check("a cyclic migration keeps the first note", NoteFolderDocument.serialize(firstSwap), try! String(contentsOf: firstURL, encoding: .utf8))
-        check("a cyclic migration keeps the second note", NoteFolderDocument.serialize(secondSwap), try! String(contentsOf: secondURL, encoding: .utf8))
-        check("a cyclic migration leaves no staging file", 2, try! FileManager.default.contentsOfDirectory(atPath: swapFolder.path).count)
-        check("cyclic migration never uses Trash", trashBeforeMigration + 1, trashCount())
-        let interruptedURL = swapFolder.appendingPathComponent(NoteFolderFormat.temporaryName(for: firstSwap.id))
-        try! FileManager.default.moveItem(at: firstURL, to: interruptedURL)
-        try! await io.apply(await planFor(swapLocal, in: swapFolder), in: swapFolder)
-        check("an interrupted staged migration preserves its ID", NoteFolderDocument.serialize(firstSwap), try! String(contentsOf: firstURL, encoding: .utf8))
-        check("an interrupted staged migration settles", false, (await planFor(swapLocal, in: swapFolder)).hasFileWork)
-
-        // A canonical path occupied by a directory or symlink is not an editable note file.
-        let blockedFolder = directory.appendingPathComponent("id-blocked", isDirectory: true)
-        try! FileManager.default.createDirectory(at: blockedFolder, withIntermediateDirectories: true)
-        let blockedURL = blockedFolder.appendingPathComponent(NoteFileName.name(for: firstSwap.id))
-        try! FileManager.default.createDirectory(at: blockedURL, withIntermediateDirectories: true)
-        let blockedLocal = NoteSyncSnapshot(notes: [firstSwap], tombstones: [])
-        check("a directory at the ID path blocks writes", 0, (await planFor(blockedLocal, in: blockedFolder)).placements.count)
-        try! FileManager.default.removeItem(at: blockedURL)
-        try! FileManager.default.createSymbolicLink(at: blockedURL, withDestinationURL: firstURL)
-        check("a symlink at the ID path blocks writes", 0, (await planFor(blockedLocal, in: blockedFolder)).placements.count)
-
-        // ── The adoption flag, against real defaults and a real folder ──────────────────────────
-        let adoptionSuite = "spotter.note.adoption.\(UUID().uuidString)"
-        let adoptionDefaults = UserDefaults(suiteName: adoptionSuite)!
-        defer { adoptionDefaults.removePersistentDomain(forName: adoptionSuite) }
-        let adoption = NoteFolderAdoption(defaults: adoptionDefaults)
-        check(
-            "a folder nobody just chose reconciles normally", NoteFolderPass.steady, adoption.pass)
-        adoption.begin()
-        check("choosing a folder starts an adoption", NoteFolderPass.adoption, adoption.pass)
-        // A relaunch is nothing more than a second reader over the same persisted defaults.
-        check(
-            "the adoption survives a relaunch", NoteFolderPass.adoption,
-            NoteFolderAdoption(defaults: UserDefaults(suiteName: adoptionSuite)!).pass)
-
-        let adoptedFolder = directory.appendingPathComponent("adopted", isDirectory: true)
-        try! FileManager.default.createDirectory(
-            at: adoptedFolder, withIntermediateDirectories: true)
-        let sharedID = nextID()
-        let sharedFile = NoteFolderDocument.serialize(
-            SpotterNote(
-                id: sharedID, content: "# Shared\nfrom the other Mac", createdAt: fixedDate,
-                updatedAt: fixedDate.addingTimeInterval(50)))
-        try! sharedFile.write(
-            to: adoptedFolder.appendingPathComponent("Shared.md"), atomically: true,
-            encoding: .utf8)
-        let adoptingLocal = NoteSyncSnapshot(
-            notes: [
-                SpotterNote(
-                    id: sharedID, content: "# Shared\nfrom this Mac", createdAt: fixedDate,
-                    updatedAt: fixedDate.addingTimeInterval(80))
-            ], tombstones: [])
-        let firstPass = NoteFolderReconciler.plan(
-            local: adoptingLocal, scan: try! await io.scan(folder: adoptedFolder),
-            pass: adoption.pass, newID: nextID, now: { folderClock })
-        check("an adopted folder's divergence is kept whole", 2, firstPass.snapshot.notes.count)
-
-        // The folder vanishes between the plan and the write, which is the manager's failure path:
-        // it clears the flag only past `io.apply`, so the pass stays an adoption.
-        try! FileManager.default.removeItem(at: adoptedFolder)
-        var applyFailed = false
-        do { try await io.apply(firstPass, in: adoptedFolder) } catch { applyFailed = true }
-        if !applyFailed { adoption.finish() }
-        check("a pass that cannot write fails", true, applyFailed)
-        check("a failed pass leaves the adoption pending", NoteFolderPass.adoption, adoption.pass)
-
-        try! FileManager.default.createDirectory(
-            at: adoptedFolder, withIntermediateDirectories: true)
-        try! sharedFile.write(
-            to: adoptedFolder.appendingPathComponent("Shared.md"), atomically: true,
-            encoding: .utf8)
-        let retriedPass = NoteFolderReconciler.plan(
-            local: firstPass.snapshot, scan: try! await io.scan(folder: adoptedFolder),
-            pass: adoption.pass, newID: nextID, now: { folderClock })
-        try! await io.apply(retriedPass, in: adoptedFolder)
-        adoption.finish()
-        check(
-            "a retried adoption does not fork the same text twice", 2,
-            retriedPass.snapshot.notes.count)
-        check(
-            "both texts reach the folder", 2,
-            try! FileManager.default.contentsOfDirectory(atPath: adoptedFolder.path)
-                .filter { $0.hasSuffix(".md") }.count)
-        check("a completed pass clears the flag", NoteFolderPass.steady, adoption.pass)
-        check(
-            "the cleared flag survives a relaunch too", NoteFolderPass.steady,
-            NoteFolderAdoption(defaults: UserDefaults(suiteName: adoptionSuite)!).pass)
-
-        // A folder whose volume has no Trash keeps a deleted Note's file; the ledger is the deletion.
-        let noTrashFolder = directory.appendingPathComponent("no-trash", isDirectory: true)
-        try! FileManager.default.createDirectory(at: noTrashFolder, withIntermediateDirectories: true)
-        let keptNote = SpotterNote(id: nextID(), content: "# Kept\nbody", createdAt: fixedDate)
-        let goneNote = SpotterNote(id: nextID(), content: "# Gone\nbody", createdAt: fixedDate)
-        let goneName = NoteFileName.name(for: goneNote.id)
-        let goneURL = noTrashFolder.appendingPathComponent(goneName)
-        try! NoteFolderDocument.serialize(goneNote).write(to: goneURL, atomically: true, encoding: .utf8)
-        let attempts = TrashAttempts()
-        let noTrash = NoteFolderIO(trash: { _ in
-            attempts.count += 1
-            throw NoteFolderIO.TrashUnavailable()
-        })
-        let goneTombstone = NoteTombstone(id: goneNote.id, deletedAt: folderClock)
-        let noTrashLocal = NoteSyncSnapshot(notes: [keptNote], tombstones: [goneTombstone])
-        let firstNoTrash = await planFor(noTrashLocal, in: noTrashFolder)
-        check("a deletion is planned whether or not a Trash exists", NoteFolderRemoval.deleted(goneNote.id), firstNoTrash.removals[goneName])
-        var retainedNames: [String]? = nil
-        do { retainedNames = try await noTrash.apply(firstNoTrash, in: noTrashFolder) }
-        catch { failures += 1; print("FAIL a missing Trash failed the pass: \(error)") }
-        check("a missing Trash is reported, not thrown", [goneName], retainedNames)
-        check("a missing Trash never deletes the file", NoteFolderDocument.serialize(goneNote), try! String(contentsOf: goneURL, encoding: .utf8))
-        check("the tombstone still reaches the ledger", .readable([goneTombstone]), try! await io.scan(folder: noTrashFolder).ledger)
-        check("the rest of the pass is still written", NoteFolderDocument.serialize(keptNote),
-            try? String(contentsOf: noTrashFolder.appendingPathComponent(NoteFileName.name(for: keptNote.id)), encoding: .utf8))
-        let settledNoTrash = await planFor(noTrashLocal, in: noTrashFolder)
-        check("the reconciler keeps planning the removal", true, settledNoTrash.hasFileWork)
-        check("a retained file stays reported", [goneName], try! await noTrash.apply(settledNoTrash, in: noTrashFolder))
-        check("a settled deletion is not attempted again", 1, attempts.count)
-        var editedGone = goneNote
-        editedGone.content = "# Gone\nedited on a Mac that was offline"
-        editedGone.updatedAt = folderClock.addingTimeInterval(60)
-        try! NoteFolderDocument.serialize(editedGone).write(to: goneURL, atomically: true, encoding: .utf8)
-        let editedNoTrash = await planFor(noTrashLocal, in: noTrashFolder)
-        check("an edit after the deletion does not revive it", 1, editedNoTrash.snapshot.notes.count)
-        check("a changed retained file is tried again", [goneName], try! await noTrash.apply(editedNoTrash, in: noTrashFolder))
-        check("a changed retained file costs one more attempt", 2, attempts.count)
-        check("a changed retained file keeps its new bytes", NoteFolderDocument.serialize(editedGone), try! String(contentsOf: goneURL, encoding: .utf8))
-        let hardTrashFailure = NoteFolderIO(trash: { _ in throw CocoaError(.featureUnsupported) })
-        var hardFailureThrew = false
-        do { try await hardTrashFailure.apply(editedNoTrash, in: noTrashFolder) } catch { hardFailureThrew = true }
-        check("only the explicit signal relaxes a Trash failure", true, hardFailureThrew)
-        try! await io.apply(await planFor(noTrashLocal, in: noTrashFolder), in: noTrashFolder)
-        check("a device with a Trash finishes the deletion", false, FileManager.default.fileExists(atPath: goneURL.path))
-        check("nothing stays retained once the file is gone", [], try! await noTrash.apply(await planFor(noTrashLocal, in: noTrashFolder), in: noTrashFolder))
-
-        // The Mac remembers the folder as a path, iOS as a bookmark; both persist through one seam.
-        let locationSuite = "spotter-note-location-\(UUID().uuidString)"
-        let locationDefaults = UserDefaults(suiteName: locationSuite)!
-        let chosenFolder = directory.appendingPathComponent("chosen folder", isDirectory: true)
-        try! FileManager.default.createDirectory(at: chosenFolder, withIntermediateDirectories: true)
-        let unstandardized = directory.appendingPathComponent("elsewhere/../chosen folder", isDirectory: true)
-        let pathLocation = NoteFolderLocation.path(defaults: locationDefaults)
-        check("no folder is remembered at first", NoteFolderLocation.Saved.none, pathLocation.load())
-        let savedPath = try! pathLocation.save(unstandardized)
-        check("the Mac syncs with the standardized folder", unstandardized.standardizedFileURL, savedPath)
-        check("the Mac persists a path under its existing key", unstandardized.standardizedFileURL.path, locationDefaults.string(forKey: "note.folder-sync.path"))
-        check("the Mac stores no bookmark", nil, locationDefaults.data(forKey: "note.folder-sync.bookmark"))
-        check("a saved path loads back", .folder(URL(fileURLWithPath: unstandardized.standardizedFileURL.path)), pathLocation.load())
-        pathLocation.access(savedPath)()
-        pathLocation.clear()
-        check("clearing forgets the path", NoteFolderLocation.Saved.none, pathLocation.load())
-
-        func realPath(_ url: URL) -> String { url.resolvingSymlinksInPath().path }
-        func loadedPath(_ location: NoteFolderLocation) -> String? {
-            if case .folder(let url) = location.load() { return realPath(url) }
-            return nil
-        }
-        let bookmarkLocation = NoteFolderLocation.bookmark(defaults: locationDefaults)
-        check("no bookmark is remembered at first", NoteFolderLocation.Saved.none, bookmarkLocation.load())
-        let savedBookmark = try! bookmarkLocation.save(chosenFolder)
-        check("a bookmark resolves to the chosen folder", realPath(chosenFolder), realPath(savedBookmark))
-        check("iOS never writes the Mac's path key", nil, locationDefaults.string(forKey: "note.folder-sync.path"))
-        check("iOS persists a bookmark", true, locationDefaults.data(forKey: "note.folder-sync.bookmark") != nil)
-        check("a saved bookmark loads back", realPath(chosenFolder), loadedPath(bookmarkLocation))
-        check("a second reader resolves the same bookmark", realPath(chosenFolder),
-            loadedPath(.bookmark(defaults: UserDefaults(suiteName: locationSuite)!)))
-        bookmarkLocation.access(savedBookmark)()
-        let renamedFolder = directory.appendingPathComponent("renamed folder", isDirectory: true)
-        try! FileManager.default.moveItem(at: chosenFolder, to: renamedFolder)
-        check("a bookmark follows a renamed folder", realPath(renamedFolder), loadedPath(bookmarkLocation))
-        try! FileManager.default.removeItem(at: renamedFolder)
-        check("a folder that is gone is unresolvable, never no folder", .unresolvable, bookmarkLocation.load())
-        check("an unresolvable bookmark is kept for a later start", true, locationDefaults.data(forKey: "note.folder-sync.bookmark") != nil)
-        locationDefaults.set(Data("not a bookmark".utf8), forKey: "note.folder-sync.bookmark")
-        check("a corrupt bookmark is unresolvable", .unresolvable, bookmarkLocation.load())
-        var refusedMissingFolder = false
-        do { _ = try bookmarkLocation.save(renamedFolder) } catch { refusedMissingFolder = true }
-        check("a folder that cannot be bookmarked is refused", true, refusedMissingFolder)
-        bookmarkLocation.clear()
-        check("clearing forgets the bookmark", NoteFolderLocation.Saved.none, bookmarkLocation.load())
-        locationDefaults.removePersistentDomain(forName: locationSuite)
-
-        func status(error: String? = nil, connected: Bool = true, unavailable: Bool = false, working: Bool = false,
-            pending: Int = 0, synced: Date? = nil, device: String = "this Mac") -> String {
-            NoteFolderStatus.text(error: error, isConnected: connected, isUnavailable: unavailable, isWorking: working,
-                pendingDownloads: pending, lastSyncedAt: synced, device: device)
-        }
-        check("the Mac's off wording is unchanged", "Off · Notes stay on this Mac", status(connected: false))
-        check("iOS names its own device", "Off · Notes stay on this iPhone", status(connected: false, device: "this iPhone"))
-        check("a lost folder never reads as off",
-            "The Notes folder can’t be found · Notes stay on this iPad until you choose it again",
-            status(connected: false, unavailable: true, device: "this iPad"))
-        check("an error outranks every other status", "Couldn’t sync", status(error: "Couldn’t sync", working: true, pending: 2))
-        check("a running pass says so", "Syncing…", status(working: true, pending: 2))
-        check("one pending file is singular", "Waiting for 1 file to become available…", status(pending: 1))
-        check("pending files are plural", "Waiting for 3 files to become available…", status(pending: 3))
-        check("a folder not yet read is waiting", "Waiting for the folder…", status())
-        check("a finished pass is up to date", "Up to date · " + fixedDate.formatted(date: .omitted, time: .shortened), status(synced: fixedDate))
-
-        // The whole folder disappearing is an error, never a set of deletions.
-        try! FileManager.default.removeItem(at: folder)
-        var scanFailed = false
-        do { _ = try await io.scan(folder: folder) } catch { scanFailed = true }
-        check("an unreachable folder fails loudly", true, scanFailed)
+        check("the first launch carries Jotter over", true, JotterRenameMigration.run(
+            applicationSupport: renameRoot, newBundleID: "com.marcusfei.hexjot", defaults: renameDefaults,
+            oldPreferences: jotterPrefs))
+        let hexjotNotes = renameRoot.appendingPathComponent("com.marcusfei.hexjot/Notes", isDirectory: true)
+        check("Jotter's notes are copied", true,
+            FileManager.default.fileExists(atPath: hexjotNotes.appendingPathComponent("notes.json").path))
+        check("Jotter's iCloud state is not copied", false,
+            FileManager.default.fileExists(atPath: hexjotNotes.appendingPathComponent("cloudkit-state.json").path))
+        check("Jotter's original notes stay in place", true,
+            FileManager.default.fileExists(atPath: jotterNotes.appendingPathComponent("notes.json").path))
+        check("preferences carry over", "linedPaper", renameDefaults.string(forKey: "note.background-style"))
+        check("the window frame follows the new name", "1 2 3 4", renameDefaults.string(forKey: "NSWindow Frame HexjotNotes"))
+        check("folder sync settings are left behind", nil, renameDefaults.string(forKey: "note.folder-sync.path"))
+        try! Data("changed".utf8).write(to: jotterNotes.appendingPathComponent("notes.json"))
+        check("it runs only once", false, JotterRenameMigration.run(
+            applicationSupport: renameRoot, newBundleID: "com.marcusfei.hexjot", defaults: renameDefaults,
+            oldPreferences: jotterPrefs))
+        check("a second run never replaces Hexjot's notes", "{\"version\":3,\"notes\":[]}",
+            String(decoding: try! Data(contentsOf: hexjotNotes.appendingPathComponent("notes.json")), as: UTF8.self))
 
         // One sideways scroll gesture over the editor changes the Note at most once.
         typealias SwipeEvent = (phase: NoteSwipePhase, x: Double, y: Double)

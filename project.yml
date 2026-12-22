@@ -1,4 +1,4 @@
-name: Jotter
+name: Hexjot
 options:
   deploymentTarget:
     macOS: "26.0"
@@ -10,23 +10,24 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: Q9MD524YL5
 targets:
-  Jotter:
+  Hexjot:
     type: application
     platform: macOS
     sources: [Shared, Mac]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.jotter
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.hexjot
         GENERATE_INFOPLIST_FILE: YES
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Developer ID Application"
-  JotterMobile:
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Mac/Hexjot.entitlements
+  HexjotMobile:
     type: application
     platform: iOS
     sources: [Shared, iOS]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.jotter.ios
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.hexjot.ios
         INFOPLIST_FILE: iOS/Info.plist
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: iOS/HexjotMobile.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"

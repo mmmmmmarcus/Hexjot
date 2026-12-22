@@ -33,11 +33,8 @@ struct NoteTextEditor: UIViewRepresentable {
         private weak var textView: NoteTextView?
         private let styler = NoteEditorStyler()
         private var isApplyingEdit = false
-        private var isAdjustingSelection = false
         /// A page turn's direction, held until the switch it causes reaches `update(from:)`.
         private var pendingNavigation: NoteNavigationDirection?
-
-        private static let titlePrefixLength = (NoteEngine.requiredTitlePrefix as NSString).length
 
         init(parent: NoteTextEditor) {
             self.parent = parent
@@ -64,7 +61,6 @@ struct NoteTextEditor: UIViewRepresentable {
             applyTint()
             applyBackground()
             restyle()
-            placeCaretInDraft()
         }
 
         func update(from incoming: NoteTextEditor) {
@@ -89,7 +85,7 @@ struct NoteTextEditor: UIViewRepresentable {
                 textView.text = incoming.text
                 if noteChanged {
                     textView.undoManager?.removeAllActions()
-                    textView.selectedRange = NSRange(location: Self.titlePrefixLength, length: 0)
+                    textView.selectedRange = NSRange(location: 0, length: 0)
                     textView.setContentOffset(
                         CGPoint(x: 0, y: -textView.adjustedContentInset.top), animated: false)
                 } else {
@@ -97,7 +93,6 @@ struct NoteTextEditor: UIViewRepresentable {
                         location: min(caret, (incoming.text as NSString).length), length: 0)
                 }
                 restyle()
-                if noteChanged { placeCaretInDraft() }
             }
             if noteChanged {
                 animateSwitch(
@@ -115,16 +110,7 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard !isApplyingEdit, !isAdjustingSelection, textView.markedTextRange == nil else { return }
-            let selection = textView.selectedRange
-            // The hidden `# ` has no width, so a tap at the title's start can land inside it; typing there must begin after it.
-            if selection.length == 0, selection.location < Self.titlePrefixLength,
-                textView.text.hasPrefix(NoteEngine.requiredTitlePrefix)
-            {
-                isAdjustingSelection = true
-                textView.selectedRange = NSRange(location: Self.titlePrefixLength, length: 0)
-                isAdjustingSelection = false
-            }
+            guard !isApplyingEdit, textView.markedTextRange == nil else { return }
             textView.typingAttributes = styler.typingAttributes(for: textView.selectedRange)
         }
 
@@ -133,10 +119,7 @@ struct NoteTextEditor: UIViewRepresentable {
         ) -> Bool {
             guard !isApplyingEdit else { return true }
             // An input method writes its uncommitted composition through this callback; a rule firing there would rewrite text the user has not chosen yet.
-            guard textView.markedTextRange == nil else {
-                return range.location >= Self.titlePrefixLength
-                    || text.hasPrefix(NoteEngine.requiredTitlePrefix)
-            }
+            guard textView.markedTextRange == nil else { return true }
             let decision = NoteInputRules.decision(
                 replacing: range, with: text, in: textView.text, selection: textView.selectedRange,
                 concealedSuffixes: styler.concealedSuffixes, evaluate: Self.evaluate)
@@ -288,7 +271,6 @@ struct NoteTextEditor: UIViewRepresentable {
             styler.style(textView.textStorage, layout: layout)
             isApplyingEdit = false
             textView.typingAttributes = styler.typingAttributes(for: textView.selectedRange)
-            textView.showsTitlePlaceholder = NoteEngine.isEmptyDraft(textView.text)
             textView.setNeedsPaperUpdate()
         }
 
@@ -314,13 +296,6 @@ struct NoteTextEditor: UIViewRepresentable {
             textView?.setPaperInk(ink)
         }
 
-        /// A fresh draft is for typing its title: the caret goes after the marker and the keyboard comes up.
-        private func placeCaretInDraft() {
-            guard let textView, NoteEngine.isEmptyDraft(textView.text) else { return }
-            textView.selectedRange = NSRange(location: Self.titlePrefixLength, length: 0)
-            textView.focusWhenShown()
-        }
-
         private static func evaluate(_ expression: String) -> String? {
             guard let result = CalcEngine.evaluate(expression),
                 case .value(let display, _) = result.payload
@@ -335,12 +310,6 @@ final class NoteTextView: UITextView {
     var commandHandler: ((NoteTouchCommand) -> Bool)?
     var restyleHandler: (() -> Void)?
     var navigationHandler: ((NoteNavigationDirection) -> Void)?
-    var showsTitlePlaceholder = false {
-        didSet { placeholder.isHidden = !showsTitlePlaceholder }
-    }
-
-    private let placeholder = UILabel()
-    private var wantsFocus = false
     private let paperView = NotePaperView()
     private var paperInk: NotePaperInk?
     /// The content rect the page's rules were last built for; scrolling within it costs nothing.
@@ -370,10 +339,6 @@ final class NoteTextView: UITextView {
         smartQuotesType = .no
         smartInsertDeleteType = .no
 
-        placeholder.text = "Title"
-        placeholder.textColor = .placeholderText
-        placeholder.isHidden = true
-        addSubview(placeholder)
         paperView.isHidden = true
         insertSubview(paperView, at: 0)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: NoteTextView, _) in
@@ -405,9 +370,6 @@ final class NoteTextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        placeholder.font = NotesTheme.Fonts.heading(level: 1)
-        placeholder.sizeToFit()
-        placeholder.frame.origin = CGPoint(x: textContainerInset.left, y: textContainerInset.top)
         layoutPaper()
     }
 
@@ -459,28 +421,11 @@ final class NoteTextView: UITextView {
         paperBand = band
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        focusIfWanted()
-    }
-
     override func tintColorDidChange() {
         super.tintColorDidChange()
         guard let layout = layoutManager as? NoteLayoutManager else { return }
         layout.accent = tintColor
         layout.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: textStorage.length))
-    }
-
-    func focusWhenShown() {
-        wantsFocus = true
-        focusIfWanted()
-    }
-
-    /// Deferred a turn: becoming first responder in the middle of a navigation push is dropped.
-    private func focusIfWanted() {
-        guard wantsFocus, window != nil else { return }
-        wantsFocus = false
-        DispatchQueue.main.async { [weak self] in self?.becomeFirstResponder() }
     }
 
     @objc private func formatBold() {

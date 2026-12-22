@@ -774,6 +774,22 @@ struct NoteTests {
         check("a second run never replaces Hexjot's notes", "{\"version\":3,\"notes\":[]}",
             String(decoding: try! Data(contentsOf: hexjotNotes.appendingPathComponent("notes.json")), as: UTF8.self))
 
+        // ── Settings: shortcut labels and update versions ──────────────────────────────────────
+        check("the default shortcut reads as Control-Option-Command-Period", "⌃⌥⌘.", HotKey.defaultOpen.displayString)
+        check("a new note adds Shift", "⌃⌥⇧⌘.", HotKey.defaultOpen.newNoteVariant?.displayString)
+        check("a shortcut with Shift has no new-note variant", nil,
+            HotKey(keyCode: 45, modifiers: 256 | 512, label: "n").newNoteVariant)
+        check("a typed key is shown uppercased", "⌘N", HotKey(keyCode: 45, modifiers: 256, label: "n").displayString)
+        check("Space is named", "⌥Space", HotKey(keyCode: 49, modifiers: 2048, label: " ").displayString)
+        check("a shortcut round-trips through defaults", HotKey.defaultOpen,
+            HotKey(dictionary: HotKey.defaultOpen.dictionary))
+        check("a saved shortcut without a label still loads", 47,
+            HotKey(dictionary: ["carbonKeyCode": 47, "carbonModifiers": 4352])?.keyCode)
+        check("0.10.0 is newer than 0.9.1", true, UpdateChecker.isNewer("0.10.0", than: "0.9.1"))
+        check("the same version is not newer", false, UpdateChecker.isNewer("0.1.0", than: "0.1.0"))
+        check("a missing patch counts as zero", false, UpdateChecker.isNewer("0.1", than: "0.1.0"))
+        check("an older version is not newer", false, UpdateChecker.isNewer("0.0.9", than: "0.1.0"))
+
         // One sideways scroll gesture over the editor changes the Note at most once.
         typealias SwipeEvent = (phase: NoteSwipePhase, x: Double, y: Double)
         func swipe(_ events: [SwipeEvent], inverted: Bool = true, tracker: NoteSwipeTracker = NoteSwipeTracker())

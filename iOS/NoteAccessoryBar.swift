@@ -26,6 +26,8 @@ final class NoteAccessoryBar: UIInputView {
             button("Bulleted List", symbol: "list.bullet", command: .block(.bulletedList)),
             button("Numbered List", symbol: "list.number", command: .block(.numberedList)),
             menuButton("Format", symbol: "bold.italic.underline", items: Self.inlineItems),
+            button("Move List Item Up", symbol: "arrow.up", command: .move(-1)),
+            button("Move List Item Down", symbol: "arrow.down", command: .move(1)),
             button("Decrease Indent", symbol: "decrease.indent", command: .indent(.outdent)),
             button("Increase Indent", symbol: "increase.indent", command: .indent(.indent)),
         ])
@@ -76,6 +78,7 @@ final class NoteAccessoryBar: UIInputView {
         ("Bold", "bold", .inline(.bold)),
         ("Italic", "italic", .inline(.italic)),
         ("Strikethrough", "strikethrough", .inline(.strikethrough)),
+        ("Highlight", "highlighter", .inline(.highlight)),
         ("Code", "chevron.left.forwardslash.chevron.right", .inline(.inlineCode)),
         ("Link", "link", .inline(.link)),
     ]

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hexjot · iOS 首次体验</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{width:min(100%,354px);margin:5px auto;container-type:inline-size}
+section{background:#000;color:white;border-radius:43px;padding:16px 7%;position:relative;height:clamp(618px,202cqw,716px);box-shadow:0 0 0 3px #424244;overflow:hidden;display:flex;flex-direction:column}
+button{background:none;border:0;color:inherit;cursor:pointer;font:inherit;padding:0;touch-action:manipulation}
+button:active{opacity:.65}
+header,nav,.dots,.tabs{display:flex;align-items:center;justify-content:center}
+header{height:25px;justify-content:space-between;padding:0 5px;font:bold 14px system-ui}
+header:before{content:"";position:absolute;left:50%;transform:translateX(-50%);width:96px;height:26px;background:black;border-radius:20px}
+nav{height:64px;position:relative}
+#back{position:absolute;left:-12px;width:44px;height:44px;font:32px Arial}
+.dots button{padding:16px 3px}
+.dots i{display:block;width:6px;height:6px;background:#414141;border-radius:8px;transition:.35s}
+.dots [aria-current=true] i{width:22px;background:white}
+#art{flex:1;display:grid;place-items:center;position:relative}
+#art>*{position:absolute;transition:transform .54s cubic-bezier(.22,.82,.23,1),opacity .32s}
+.paper{width:26cqw;height:36cqw;border-radius:4cqw;background:linear-gradient(#ffffff30,transparent),var(--color);box-shadow:inset 0 0 0 1px #ffffff65,-4px 6px 12px #0005;padding:4cqw}
+.paper{display:flex;flex-direction:column}.paper:before,.paper:after{content:"";display:block;background:#0005;border-radius:10px}
+.paper:before{width:4cqw;height:4cqw;margin-bottom:4cqw}
+.paper:after{height:1.3cqw;box-shadow:0 3.7cqw #0005,0 7.4cqw #0005}
+.paper i{display:block;background:#0005;height:1.3cqw;width:54%;border-radius:9px;margin-top:9.8cqw}
+#md{padding:7cqw;width:62cqw;border-radius:20px;background:#171717;border:1px solid #444;font:5cqw/2 monospace;transform:rotate(-5deg)}
+#md strong{font:bold 7cqw system-ui}
+#cloud{width:57cqw;filter:drop-shadow(0 0 28px #00caff50)}
+#art .off{opacity:0;transform:scale(.75)}
+#copy{text-align:center;min-height:137px;margin:24px 0 5cqw}
+h1{font-size:8.3cqw;margin:0 0 13px;letter-spacing:-.04em}
+p{font-size:4.35cqw;color:#b5b5b5;line-height:1.65;margin:0;text-wrap:pretty}
+#next,#later{min-height:51px;font-weight:600;font-size:16px}
+#next{background:white;color:black;border-radius:32px}
+#later{font-size:15px;margin-bottom:10px}
+section:after{content:"";position:absolute;bottom:8px;left:32%;width:36%;height:4px;border-radius:8px;background:currentColor}
+[hidden]{display:none!important}
+section.done{background:linear-gradient(130deg,#dbfbff,#fff 48%,#f4f4ff);color:#111}
+.tabs{justify-content:space-between;margin:24px 0}
+.tabs button{width:12%;height:34px;font-weight:bold;border-radius:10px;color:#638099;background:#678da21a}
+.tabs [aria-pressed=true]{background:#507791;color:white}
+#editor{display:flex;flex:1;flex-direction:column}
+#editor h2{font-size:23px;margin:8px 0 14px}
+textarea{font-family:inherit;font-size:16px;line-height:1.65;resize:none;flex:1;width:100%;background:none;border:none;color:inherit;outline:0}
+#replay{font-weight:600;padding:16px}
+small{text-align:center;color:#456}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<main><section id="phone">
+<header>9:41<svg width="62" height="14" viewBox="0 0 62 14" fill="currentColor"><path d="M0 12v-3h3v3zm5 0V7h3v5zm5 0V5h3v7zm5 0V2h3v10zM21 5Q29-2 37 5L35 7Q29 2 23 7zm3 3Q29 4 34 8l-2 2q-3-3-6 0zm3 3q2-2 4 0l-2 2z"/><rect x="40" y="2" width="20" height="10" rx="3" fill="none" stroke="currentColor"/><rect x="42" y="4" width="16" height="6" rx="1"/></svg></header>
+<nav><button id="back" aria-label="返回">‹</button><div class="dots"></div></nav>
+<div id="art" aria-hidden="true">
+<div id="md"><strong># Hexjot</strong><br>**Bold**<br>- [ ] To-do</div>
+<svg id="cloud" viewBox="0 0 210 140"><defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#32cafa"/></linearGradient></defs><path fill="url(#sky)" d="M48 130a46 46 0 0 1-3-92q10-22 34-16a56 56 0 0 1 98 29 40 40 0 0 1-7 79Z"/></svg>
+</div>
+<div id="copy" aria-live="polite"><h1></h1><p></p></div>
+<button id="next">下一步</button><button id="later">暂不开启</button>
+<div id="editor" hidden><div class="tabs"></div><h2></h2><textarea aria-label="笔记正文" placeholder="写点什么…"></textarea><small></small><button id="replay">↻ 重新体验</button></div>
+</section></main>
+<script>
+const $=s=>document.querySelector(s)
+const steps=[
+ ['欢迎来到 Hexjot','随手记下灵感，列清单，添张照片。左右滑动，就能在笔记间切换。'],
+ ['只有 6 篇笔记','6 篇都用上了？清空一篇不再需要的笔记，就有地方写新的了。'],
+ ['用 Markdown 排版','格式规则和 Markdown 一样。用 # 写标题，用 ** 加粗，用 - [ ] 列待办。'],
+ ['通过 iCloud 同步','让 iPhone、iPad 和 Mac 上的笔记保持同步。你也可以稍后在设置中开启。']]
+let page=0,slot=0
+const notes=['六页笔记，随手记下眼前的事。\n\n点上方的数字，或左右轻扫，就能换页。每一页都可以改写。','','','','','']
+function button(parent,label,fn){
+ const b=document.createElement('button')
+ b.setAttribute('aria-label',label);b.onclick=fn;$(parent).append(b);return b
+}
+const dots=steps.map(([title],i)=>{const b=button('.dots',title,()=>show(i));b.innerHTML='<i></i>';return b})
+const cards=['#ff2958','#ff9200','#ffcf00','#00d99d','#00c9fb','#cd29ff'].map((color,i)=>{
+ const card=document.createElement('div')
+ card.className='paper';card.innerHTML='<i></i>';card.style.setProperty('--color',color)
+ $('#art').append(card)
+ $('#cloud').insertAdjacentHTML('beforeend','<circle cx="'+(65+i*16)+'" cy="82" r="5" fill="'+color+'"/>')
+ const b=button('.tabs','笔记 '+(i+1),()=>select(i));b.textContent=i+1
+ return card
+})
+function show(i){
+ page=i
+ $('#back').style.visibility=i?'visible':'hidden'
+ $('#later').style.visibility=i===3?'visible':'hidden'
+ $('#next').textContent=i===3?'开启 iCloud 同步':'下一步'
+ dots.forEach((b,n)=>b.setAttribute('aria-current',n===i))
+ cards.forEach((card,n)=>{
+ const x=n-2.5
+ card.style.transform=i===0?'translate('+x*7+'cqw,'+(x*x*1.5-3)+'cqw) rotate('+x*13+'deg)':
+ 'translate('+(n%3-1)*21+'cqw,'+(n<3?-13.5:13.5)+'cqw) scale('+(i===1?.63:.3)+')'
+ card.style.opacity=i<2?1:0
+ })
+ $('#md').classList.toggle('off',i!==2);$('#cloud').classList.toggle('off',i!==3)
+ $('h1').textContent=steps[i][0];$('p').textContent=steps[i][1]
+ if(!matchMedia('(prefers-reduced-motion:reduce)').matches)$('#copy').animate([{opacity:0,transform:'translateY(7px)'},{opacity:1,transform:'none'}],300)
+}
+function select(i){
+ slot=i
+ document.querySelectorAll('.tabs button').forEach((b,n)=>b.setAttribute('aria-pressed',n===i))
+ $('h2').textContent=i?'笔记 '+(i+1):'欢迎使用 Hexjot'
+ $('textarea').value=notes[i]
+}
+$('textarea').oninput=e=>notes[slot]=e.target.value
+function finish(mode){
+ const done=!!mode
+ $('#phone').classList.toggle('done',done)
+ for(const el of document.querySelectorAll('nav,#art,#copy,#next,#later'))el.hidden=done
+ $('#editor').hidden=!done
+ if(done){$('small').textContent='交互预览 · '+mode;select(0)}else show(0)
+}
+$('#back').onclick=()=>show(page-1)
+$('#next').onclick=()=>page===3?finish('已选择 iCloud 同步'):show(page+1)
+$('#later').onclick=()=>finish('仅保存在本地')
+$('#replay').onclick=()=>finish()
+let start
+$('#phone').ontouchstart=e=>start=e.touches[0].clientX
+$('#phone').ontouchend=e=>{
+ const dx=e.changedTouches[0].clientX-start
+ if(Math.abs(dx)<55)return
+ const d=dx<0?1:-1
+ if($('#editor').hidden)show(Math.max(0,Math.min(3,page+d)))
+ else select((slot+d+6)%6)
+}
+show(0)
+</script></html>

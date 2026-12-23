@@ -105,6 +105,8 @@ enum NotesTheme {
             case .purple: UIColor(red: 0.70, green: 0.55, blue: 1.00, alpha: 1)
             case .pink: UIColor(red: 1.00, green: 0.51, blue: 0.72, alpha: 1)
             case .graphite: UIColor(red: 0.62, green: 0.65, blue: 0.70, alpha: 1)
+            case .custom(let r, let g, let b):
+                UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
             }
         }
 
@@ -119,6 +121,8 @@ enum NotesTheme {
             case .purple: UIColor(red: 0.47, green: 0.31, blue: 0.85, alpha: 1)
             case .pink: UIColor(red: 0.83, green: 0.26, blue: 0.50, alpha: 1)
             case .graphite: UIColor(red: 0.36, green: 0.39, blue: 0.44, alpha: 1)
+            case .custom(let r, let g, let b):
+                UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
             }
         }
 

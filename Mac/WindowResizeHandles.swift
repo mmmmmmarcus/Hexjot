@@ -103,6 +103,9 @@ private final class WindowResizeHandles: NSView {
                 frame.origin.y = initial.maxY - height
                 frame.size.height = height
             }
+            if abs(frame.height - initial.height) > 1 && UserDefaults.standard.object(forKey: "note.auto-height") as? Bool != false {
+                UserDefaults.standard.set(false, forKey: "note.auto-height")
+            }
             window.setFrame(frame, display: true)
         }
         window.invalidateCursorRects(for: self)

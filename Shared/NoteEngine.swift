@@ -2,63 +2,67 @@ import Foundation
 
 /// The tints a Note can carry. Raw strings rather than indices, so reordering the ramp can never
 /// repaint existing Notes; `nil` is the untinted default every Note starts on.
-enum NoteTint: String, Codable, CaseIterable, Sendable {
-    case red
-    case orange
-    case yellow
-    case green
-    case mint
-    case blue
-    case purple
-    case pink
-    case graphite
+enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
+    case red, orange, yellow, green, mint, blue, purple, pink, graphite
+    case custom(UInt8, UInt8, UInt8)
 
     static let selectable: [Self] = [.red, .orange, .yellow, .green, .blue, .purple, .pink]
 
-    var displayName: String {
-        switch self {
-        case .red: "Red"
-        case .orange: "Orange"
-        case .yellow: "Yellow"
-        case .green: "Green"
-        case .mint: "Mint"
-        case .blue: "Blue"
-        case .purple: "Purple"
-        case .pink: "Pink"
-        case .graphite: "Graphite"
+    // Both the JSON archive and CloudKit store a single string. Keep the original
+    // names (including legacy colors) and use six sRGB hex digits for custom tints.
+    init?(rawValue: String) {
+        switch rawValue {
+        case "red": self = .red
+        case "orange": self = .orange
+        case "yellow": self = .yellow
+        case "green": self = .green
+        case "mint": self = .mint
+        case "blue": self = .blue
+        case "purple": self = .purple
+        case "pink": self = .pink
+        case "graphite": self = .graphite
+        default:
+            guard rawValue.count == 7, rawValue.first == "#",
+                  rawValue.dropFirst().allSatisfy(\.isHexDigit),
+                  let rgb = UInt32(rawValue.dropFirst(), radix: 16) else { return nil }
+            self = .custom(UInt8(rgb >> 16), UInt8((rgb >> 8) & 255), UInt8(rgb & 255))
         }
     }
+
+    var rawValue: String {
+        switch self {
+        case .red: "red"
+        case .orange: "orange"
+        case .yellow: "yellow"
+        case .green: "green"
+        case .mint: "mint"
+        case .blue: "blue"
+        case .purple: "purple"
+        case .pink: "pink"
+        case .graphite: "graphite"
+        case .custom(let r, let g, let b): String(format: "#%02X%02X%02X", r, g, b)
+        }
+    }
+
+    var displayName: String { rawValue.capitalized }
 }
 
-enum NoteTransparency: Double, CaseIterable, Sendable {
-    case low = 0
-    case medium = 0.45
-    case high = 0.9
+/// Preserve the existing plain and linedPaper preference values.
+enum NoteBackgroundStyle: String, Codable, CaseIterable, Sendable {
+    case plain, transparent, blankPaper, linedPaper, dottedPaper, gridPaper
 
-    var title: String {
-        switch self {
-        case .low: "Low"
-        case .medium: "Medium"
-        case .high: "High"
-        }
-    }
-
-    static func nearest(to value: Double) -> Self {
-        guard value.isFinite else { return .low }
-        return allCases.min { abs($0.rawValue - value) < abs($1.rawValue - value) } ?? .low
-    }
+    static let papers: [Self] = [.blankPaper, .linedPaper, .dottedPaper, .gridPaper]
+    var isPaper: Bool { Self.papers.contains(self) }
 }
 
-/// What the Note window draws behind the text: today's plain glass, or a ruled notebook page.
-enum NoteBackgroundStyle: String, CaseIterable, Sendable {
-    case plain
-    case linedPaper
+/// These are local presentation preferences. Only tint is part of the synced note.
+struct NoteAppearance: Codable, Equatable, Sendable {
+    var background: NoteBackgroundStyle
+    var transparency: Double
+    var paper: NoteBackgroundStyle
 
-    var title: String {
-        switch self {
-        case .plain: "Plain"
-        case .linedPaper: "Lined Paper"
-        }
+    static func clamped(_ value: Double) -> Double {
+        value.isFinite ? min(0.95, max(0, value)) : 0
     }
 }
 
@@ -71,11 +75,12 @@ struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
     var title: String
     /// The Markdown body. The title is not part of it.
     var content: String
+    var imageIDs: [String] = []
+    var canClear: Bool { !title.isEmpty || !content.isEmpty || !imageIDs.isEmpty }
     let createdAt: Date
     /// Any user modification, a tint change included — the timestamp sync resolves conflicts with.
     var updatedAt: Date
-    /// Title and body edits only. Recoloring a Note or changing its Emoji must not move it in the
-    /// list, so order tracks this instead.
+    /// Last title or body edit, excluding color and emoji changes.
     var contentUpdatedAt: Date
     var tint: NoteTint?
 
@@ -96,12 +101,13 @@ struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, emoji, title, content, createdAt, updatedAt, contentUpdatedAt, tint
+        case id, emoji, title, content, createdAt, updatedAt, contentUpdatedAt, tint, imageIDs
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
+        imageIDs = try container.decodeIfPresent([String].self, forKey: .imageIDs) ?? []
         let stored = try container.decode(String.self, forKey: .content)
         if let title = try container.decodeIfPresent(String.self, forKey: .title) {
             self.title = title
@@ -131,7 +137,7 @@ struct SpotterNote: Codable, Equatable, Identifiable, Sendable {
 
     /// No Emoji, no title and a blank body: a draft that was never written in.
     var isEmptyDraft: Bool {
-        emoji == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        imageIDs.isEmpty && emoji == nil && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -142,6 +148,7 @@ enum NoteMarkdownCommand: Sendable {
     case bold
     case italic
     case strikethrough
+    case highlight
     case inlineCode
     case link
     case heading
@@ -565,6 +572,8 @@ enum NoteEngine {
             return wrapping("**", around: safeSelection, in: text, placeholder: "bold text")
         case .italic:
             return wrapping("*", around: safeSelection, in: text, placeholder: "italic text")
+        case .highlight:
+            return wrapping("==", around: safeSelection, in: text, placeholder: "highlight")
         case .strikethrough:
             return wrapping("~~", around: safeSelection, in: text, placeholder: "struck text")
         case .inlineCode:

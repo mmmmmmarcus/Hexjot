@@ -7,10 +7,114 @@ enum NoteSaveState: Equatable {
     case failed(String)
 }
 
+struct ClearedPage: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let note: SpotterNote
+    let date: Date
+}
+
 private struct NoteArchive: Codable, Sendable {
     let version: Int
-    let notes: [SpotterNote]
+    var notes: [SpotterNote]
     var tombstones: [NoteTombstone]?
+    var untouchedPages: Set<UUID>?
+    var history: [ClearedPage]?
+    // Keep v3 ISO dates readable by older clients. Their second-level precision
+    // alone would roll an offline edit back behind an earlier CloudKit change.
+    var timestamps: [String: Timestamps]?
+
+    struct Timestamps: Codable, Sendable {
+        let created, edited, content: TimeInterval
+        init(_ note: SpotterNote) {
+            created = note.createdAt.timeIntervalSinceReferenceDate
+            edited = note.updatedAt.timeIntervalSinceReferenceDate
+            content = note.contentUpdatedAt.timeIntervalSinceReferenceDate
+        }
+    }
+}
+
+/// Untouched pages have the same IDs on every device. Keep them local until
+/// edited so they never compete with user content fetched from iCloud.
+private struct NotePages {
+    static let markers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]
+    var visible: [SpotterNote] = []
+    var overflow: [SpotterNote]
+    var untouched: Set<UUID> = []
+
+    init(notes: [SpotterNote], deleted: Set<UUID>, now: Date) {
+        // Older builds could delete a page. Keep its tombstone and use the same
+        // successor on every device, without bringing back cleared instructions.
+        let ids = Self.markers.indices.map { index in
+            var generation = 0
+            while true {
+                let suffix = String(format: "%012X", generation)
+                let id = UUID(uuidString: "D9036A28-638B-4EF8-901\(index)-\(suffix)")!
+                if !deleted.contains(id) { return (id, generation) }
+                generation += 1
+            }
+        }
+        let byID = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Legacy notes retain their IDs and customizations. Creation time is
+        // immutable, unlike edit time. Keep any excess records in the archive.
+        let fixedIDs = Set(ids.map { $0.0 })
+        var legacy = byID.values.filter { !fixedIDs.contains($0.id) }.sorted {
+            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+        for (index, (id, generation)) in ids.enumerated() {
+            if let note = byID[id] ?? legacy.popLast() {
+                visible.append(note)
+            } else {
+                let (title, body) = generation == 0 ? Self.intro(at: index) : ("", "")
+                visible.append(SpotterNote(id: id, emoji: Self.markers[index], title: title,
+                                           content: body, createdAt: now))
+                untouched.insert(id)
+            }
+        }
+        overflow = legacy
+    }
+
+    private static func intro(at index: Int) -> (String, String) {
+        let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        switch index {
+        case 0:
+            return chinese ? ("欢迎使用 Hexjot", """
+                六页笔记，随手记下眼前的事。
+
+                点上方的数字，或左右轻扫，就能换页。每一页都留在原位，写完也不会打乱顺序。
+
+                试试在 3️⃣ 写下今天最想做的一件事。前两页也可以随时改写。
+                """) : ("Welcome to Hexjot", """
+                Six pages for whatever’s on your mind.
+
+                Pick a number above or swipe sideways to turn the page. Each note stays right where you left it.
+
+                Try writing one thing you want to do today on 3️⃣. You can write over these first two pages, too.
+                """)
+        case 1:
+            return chinese ? ("高级技巧", """
+                输入 [] 再按空格，就能开始写清单。点方框试试：
+
+                - [ ] 给这页换个 emoji
+                - [ ] 在右上角的菜单里选个颜色
+
+                在下一行末尾输入等号，算算每人该付多少。
+
+                (48 + 36) / 3
+                """) : ("Advanced tips", """
+                Type [] followed by a space to start a checklist. Try checking these off.
+
+                - [ ] Change this page’s emoji
+                - [ ] Pick a color from the top-right menu
+
+                Type = at the end of the next line to split a bill three ways.
+
+                (48 + 36) / 3
+                """)
+        default:
+            return ("", "")
+        }
+    }
 }
 
 private actor NoteWriter {
@@ -24,7 +128,11 @@ private actor NoteWriter {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(archive)
+        var snapshot = archive
+        snapshot.timestamps = Dictionary(uniqueKeysWithValues: archive.notes.map {
+            ($0.id.uuidString, NoteArchive.Timestamps($0))
+        })
+        let data = try encoder.encode(snapshot)
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
@@ -33,16 +141,28 @@ private actor NoteWriter {
 
 @MainActor
 final class NoteStore: ObservableObject {
-    // The strongest preset retains a little scrim over the native frost.
-    static let maximumWindowTransparency = 0.9
+    let images: NoteImages
+    let positions: NotePositions
+    let isNewArchive: Bool
+    @Published private(set) var history: [ClearedPage]
+    @Published private(set) var findRequest = 0
+    func findInPage() { findRequest &+= 1 }
 
+    @Published var imageError: String?
+    private(set) var attachmentGeneration: [UUID: UInt] = [:]
     @Published private(set) var notes: [SpotterNote]
     @Published private(set) var editorFocusRequest = 0
-    @Published private(set) var titleFocusRequest = 0
     @Published private(set) var saveState: NoteSaveState = .saved
-    @Published private(set) var windowTransparency: Double
-    @Published private(set) var backgroundStyle: NoteBackgroundStyle
-    @Published var selectedID: UUID? {
+    private let initialAppearance: NoteAppearance
+    @Published private var appearances: [String: NoteAppearance]
+    private var appearance: NoteAppearance {
+        guard let id = selectedID else { return initialAppearance }
+        return appearances[id.uuidString] ?? initialAppearance
+    }
+    var windowTransparency: Double { NoteAppearance.clamped(appearance.transparency) }
+    var backgroundStyle: NoteBackgroundStyle { appearance.background }
+    var preferredPaper: NoteBackgroundStyle { appearance.paper.isPaper ? appearance.paper : .linedPaper }
+    @Published private(set) var selectedID: UUID? {
         didSet {
             if let selectedID {
                 defaults.set(selectedID.uuidString, forKey: selectedKey)
@@ -54,12 +174,15 @@ final class NoteStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let selectedKey = "note.selected-id"
+    private static let appearancesKey = "note.page-appearances"
     private static let windowTransparencyKey = "note.window-transparency"
     private static let backgroundStyleKey = "note.background-style"
     private let writer: NoteWriter
     private let now: () -> Date
     private var saveTask: Task<Void, Never>?
     private var revision: UInt = 0
+    private var overflow: [SpotterNote]
+    private var untouchedPages: Set<UUID>
     private var tombstones: [UUID: NoteTombstone]
     var onTitlesChanged: (() -> Void)?
     private var indexedTitles: [UUID: String] = [:]
@@ -70,30 +193,43 @@ final class NoteStore: ObservableObject {
         now: @escaping () -> Date = Date.init
     ) {
         let resolvedURL = fileURL ?? Self.defaultFileURL()
+        isNewArchive = !FileManager.default.fileExists(atPath: resolvedURL.path)
+        images = NoteImages(directory: resolvedURL.deletingPathExtension().appendingPathExtension("images"))
+        positions = NotePositions(defaults: defaults)
         self.defaults = defaults
         self.writer = NoteWriter(fileURL: resolvedURL)
         self.now = now
-        windowTransparency = defaults.object(forKey: Self.windowTransparencyKey) == nil
-            ? 0
-            : NoteTransparency.nearest(to: defaults.double(forKey: Self.windowTransparencyKey)).rawValue
-        // An unknown style written by a newer build reads as Plain rather than failing.
-        backgroundStyle = defaults.string(forKey: Self.backgroundStyleKey)
+        // Use the old device-wide choices until a page gets its own settings.
+        let background = defaults.string(forKey: Self.backgroundStyleKey)
             .flatMap(NoteBackgroundStyle.init(rawValue:)) ?? .plain
+        let transparency = defaults.object(forKey: Self.windowTransparencyKey) == nil
+            ? 0.42 : defaults.double(forKey: Self.windowTransparencyKey)
+        initialAppearance = NoteAppearance(background: background,
+            transparency: NoteAppearance.clamped(transparency), paper: background.isPaper ? background : .linedPaper)
+        appearances = defaults.dictionary(forKey: Self.appearancesKey)?.compactMapValues {
+            guard let data = $0 as? Data else { return nil }
+            return try? JSONDecoder().decode(NoteAppearance.self, from: data)
+        } ?? [:]
         let archive = Self.load(from: resolvedURL)
-        let loaded = archive.notes.sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
+        let cutoff = now().addingTimeInterval(-60 * 86400)
+        let retained = (archive.history ?? []).filter { $0.date > cutoff }
+        history = retained
+        if archive.history != nil {
+            images.prune(keeping: Set((archive.notes + retained.map(\.note)).flatMap(\.imageIDs)), before: cutoff)
+        }
         tombstones = Dictionary(
             uniqueKeysWithValues: (archive.tombstones ?? []).map { ($0.id, $0) })
-        if loaded.isEmpty {
-            let initial = SpotterNote(createdAt: now())
-            notes = [initial]
-            selectedID = initial.id
-        } else {
-            notes = loaded
-            let persistedID = defaults.string(forKey: selectedKey).flatMap(UUID.init(uuidString:))
-            selectedID = loaded.contains(where: { $0.id == persistedID }) ? persistedID : loaded[0].id
+        let pages = NotePages(
+            notes: archive.notes.filter { archive.untouchedPages?.contains($0.id) != true },
+            deleted: Set(tombstones.keys), now: now())
+        notes = pages.visible
+        overflow = pages.overflow
+        untouchedPages = pages.untouched
+        let persistedID = defaults.string(forKey: selectedKey).flatMap(UUID.init(uuidString:))
+        selectedID = notes.contains(where: { $0.id == persistedID }) ? persistedID : notes[0].id
+        if history.count != (archive.history?.count ?? 0) || archive.version < 3 || isNewArchive {
+            scheduleSave(immediately: true)
         }
-        // An older archive was split into separate titles while loading; write that out now.
-        if archive.version < 3, !archive.notes.isEmpty { scheduleSave(immediately: true) }
     }
 
     var selectedNote: SpotterNote? {
@@ -105,79 +241,62 @@ final class NoteStore: ObservableObject {
         editorFocusRequest &+= 1
     }
 
-    func requestTitleFocus() {
-        titleFocusRequest &+= 1
-    }
-
-    @discardableResult
-    func createNote(title: String = "", content: String = "") -> UUID {
-        let date = now()
-        let note = SpotterNote(
-            title: NoteEngine.normalizedTitle(title), content: content, createdAt: date)
-        notes.insert(note, at: 0)
-        tombstones.removeValue(forKey: note.id)
-        selectedID = note.id
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
-        return note.id
-    }
-
     func select(_ note: SpotterNote) {
+        guard notes.contains(where: { $0.id == note.id }) else { return }
         selectedID = note.id
     }
 
-    /// A tint is a user modification, so it bumps `updatedAt` and syncs — but never
-    /// `contentUpdatedAt`, so recoloring a Note leaves it where it sits in the list.
-    func setTint(_ tint: NoteTint?, for id: UUID) {
-        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].tint != tint
-        else { return }
-        notes[index].tint = tint
-        notes[index].updatedAt = now()
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
-    }
-
-    /// A title edit is a text edit: it moves the Note to the top of the list, as body edits do.
-    func setTitle(_ title: String, for id: UUID) {
-        let title = NoteEngine.normalizedTitle(title)
-        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].title != title
-        else { return }
+    private func edit(_ id: UUID, immediately: Bool = false, _ change: (inout SpotterNote) -> Void) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        var note = notes[index]
+        change(&note)
+        guard note != notes[index] else { return }
         let date = now()
-        notes[index].title = title
-        notes[index].updatedAt = date
-        notes[index].contentUpdatedAt = date
-        moveToFront(index)
-        scheduleSave()
+        if note.title != notes[index].title || note.content != notes[index].content || note.imageIDs != notes[index].imageIDs {
+            note.contentUpdatedAt = date
+        }
+        note.updatedAt = date
+        untouchedPages.remove(id)
+        notes[index] = note
+        scheduleSave(immediately: immediately)
         notifySyncSnapshotChanged()
     }
 
-    /// Like a tint, an Emoji syncs but leaves the Note where it sits in the list.
+    func setTint(_ tint: NoteTint?, for id: UUID) {
+        // The system color picker can emit many intermediate values during a drag.
+        let continuous: Bool
+        if case .custom = tint { continuous = true } else { continuous = false }
+        edit(id, immediately: !continuous) { $0.tint = tint }
+    }
+
+    func setTitle(_ title: String, for id: UUID) {
+        edit(id) { $0.title = NoteEngine.normalizedTitle(title) }
+    }
+
     func setEmoji(_ emoji: String?, for id: UUID) {
-        let emoji = emoji.flatMap { NoteEngine.isSingleEmoji($0) ? $0 : nil }
-        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].emoji != emoji
-        else { return }
-        notes[index].emoji = emoji
-        notes[index].updatedAt = now()
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
+        edit(id, immediately: true) { $0.emoji = emoji.flatMap { NoteEngine.isSingleEmoji($0) ? $0 : nil } }
     }
 
-    private func moveToFront(_ index: Int) {
-        guard index > 0 else { return }
-        notes.insert(notes.remove(at: index), at: 0)
+    private func updateAppearance(_ update: (inout NoteAppearance) -> Void) {
+        guard let id = selectedID?.uuidString else { return }
+        var value = appearance
+        update(&value)
+        guard value != appearance, let data = try? JSONEncoder().encode(value) else { return }
+        appearances[id] = value
+        var saved = defaults.dictionary(forKey: Self.appearancesKey) ?? [:]
+        saved[id] = data
+        defaults.set(saved, forKey: Self.appearancesKey)
     }
 
     func setWindowTransparency(_ value: Double) {
-        let clamped = NoteTransparency.nearest(to: value).rawValue
-        guard windowTransparency != clamped else { return }
-        windowTransparency = clamped
-        defaults.set(clamped, forKey: Self.windowTransparencyKey)
+        updateAppearance { $0.transparency = NoteAppearance.clamped(value) }
     }
 
     func setBackgroundStyle(_ style: NoteBackgroundStyle) {
-        guard backgroundStyle != style else { return }
-        backgroundStyle = style
-        defaults.set(style.rawValue, forKey: Self.backgroundStyleKey)
+        updateAppearance {
+            $0.background = style
+            if style.isPaper { $0.paper = style }
+        }
     }
 
     @discardableResult
@@ -191,77 +310,87 @@ final class NoteStore: ObservableObject {
     }
 
     func updateSelectedContent(_ content: String) {
-        guard let selectedID, let index = notes.firstIndex(where: { $0.id == selectedID }),
-            notes[index].content != content
-        else { return }
+        guard let selectedID else { return }
+        updateContent(content, for: selectedID)
+    }
+
+    func updateContent(_ content: String, for id: UUID) {
+        edit(id) { $0.content = content }
+    }
+
+    func addImage(_ imageID: String, to id: UUID) throws {
+        guard let note = notes.first(where: { $0.id == id }), images.file(imageID) != nil else {
+            throw NoteImages.Failure.missingPage
+        }
+        guard !note.imageIDs.contains(imageID) else { return }
+        edit(id, immediately: true) { $0.imageIDs.append(imageID) }
+    }
+
+    func removeImage(_ imageID: String, from id: UUID) {
+        edit(id, immediately: true) { $0.imageIDs.removeAll { $0 == imageID } }
+    }
+
+    private func remember(_ note: SpotterNote) {
+        guard note.canClear else { return }
         let date = now()
-        notes[index].content = content
-        notes[index].updatedAt = date
-        notes[index].contentUpdatedAt = date
-        moveToFront(index)
-        scheduleSave()
-        notifySyncSnapshotChanged()
+        history = [ClearedPage(id: UUID(), note: note, date: date)] +
+            history.filter { $0.date > date.addingTimeInterval(-60 * 86400) }
     }
 
-    func delete(_ note: SpotterNote) {
-        guard let index = notes.firstIndex(where: { $0.id == note.id }) else { return }
-        let wasSelected = selectedID == note.id
-        notes.remove(at: index)
-        tombstones[note.id] = NoteTombstone(id: note.id, deletedAt: now())
-        if wasSelected {
-            selectedID = notes.indices.contains(index) ? notes[index].id : notes.last?.id
+    func restore(_ entry: ClearedPage) {
+        let id = entry.note.id
+        guard history.contains(entry), let current = notes.first(where: { $0.id == id }) else { return }
+        guard entry.note.imageIDs.allSatisfy({ images.file($0) != nil }) else {
+            imageError = NoteImages.Failure.unavailable.localizedDescription
+            return
         }
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
+        guard current.content != entry.note.content || current.title != entry.note.title ||
+                current.imageIDs != entry.note.imageIDs else { return }
+        remember(current)
+        attachmentGeneration[id, default: 0] &+= 1
+        positions.reset(id)
+        edit(id, immediately: true) {
+            $0.title = entry.note.title
+            $0.content = entry.note.content
+            $0.imageIDs = entry.note.imageIDs
+        }
     }
 
-    @discardableResult
-    func deleteEmptyNotes() -> Int {
-        let emptyNotes = notes.filter(\.isEmptyDraft)
-        guard !emptyNotes.isEmpty else { return 0 }
-        let emptyIDs = Set(emptyNotes.map(\.id))
-        let deletedAt = now()
-        notes.removeAll { emptyIDs.contains($0.id) }
-        for id in emptyIDs {
-            tombstones[id] = NoteTombstone(id: id, deletedAt: deletedAt)
+    /// Clearing is a normal edit. The page, its marker and its color stay in place.
+    func clear(_ id: UUID) {
+        guard let page = notes.first(where: { $0.id == id }), page.canClear else { return }
+        remember(page)
+        attachmentGeneration[id, default: 0] &+= 1
+        positions.reset(id)
+        edit(id, immediately: true) {
+            $0.title = ""
+            $0.content = ""
+            $0.imageIDs = []
         }
-        if let selectedID, emptyIDs.contains(selectedID) {
-            self.selectedID = notes.first?.id
-        }
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
-        return emptyNotes.count
-    }
-
-    /// Full-state replacement follows the synced selection when that note still exists.
-    func replace(notes newNotes: [SpotterNote], selectedID newSelectedID: UUID?) {
-        let incomingIDs = Set(newNotes.map(\.id))
-        for note in notes where !incomingIDs.contains(note.id) {
-            tombstones[note.id] = NoteTombstone(id: note.id, deletedAt: now())
-        }
-        for id in incomingIDs { tombstones.removeValue(forKey: id) }
-        notes = newNotes.sorted { $0.contentUpdatedAt > $1.contentUpdatedAt }
-        selectedID = notes.contains(where: { $0.id == newSelectedID })
-            ? newSelectedID : notes.first?.id
-        scheduleSave(immediately: true)
-        notifySyncSnapshotChanged()
     }
 
     var syncSnapshot: NoteSyncSnapshot {
         NoteSyncSnapshot(
-            notes: notes,
+            notes: notes.filter { !untouchedPages.contains($0.id) } + overflow,
             tombstones: tombstones.values.sorted { $0.deletedAt > $1.deletedAt })
     }
 
-    /// Merges a snapshot that arrived from outside this process — the Notes folder, or the dormant
-    /// CloudKit engine. It merges rather than replaces, so a Note the remote has never heard of
-    /// survives and only an explicit tombstone can remove one.
     func applyRemoteSnapshot(_ remote: NoteSyncSnapshot) {
         let merged = NoteSyncMerge.merging(syncSnapshot, with: remote)
-        let oldSelection = selectedID
-        notes = merged.notes
+        let position = notes.firstIndex { $0.id == selectedID } ?? 0
         tombstones = merged.tombstonesByID
-        selectedID = notes.contains(where: { $0.id == oldSelection }) ? oldSelection : notes.first?.id
+        let pages = NotePages(notes: merged.notes, deleted: Set(tombstones.keys), now: now())
+        for previous in notes where !untouchedPages.contains(previous.id) && previous.canClear {
+            if let page = pages.visible.first(where: { $0.id == previous.id }), !page.canClear {
+                remember(previous)
+                attachmentGeneration[previous.id, default: 0] &+= 1
+                positions.reset(previous.id)
+            }
+        }
+        overflow = pages.overflow
+        untouchedPages = pages.untouched
+        notes = pages.visible
+        if !notes.contains(where: { $0.id == selectedID }) { selectedID = notes[position].id }
         scheduleSave(immediately: true)
     }
 
@@ -305,8 +434,9 @@ final class NoteStore: ObservableObject {
 
     private func archiveSnapshot() -> NoteArchive {
         NoteArchive(
-            version: 3, notes: notes,
-            tombstones: tombstones.values.sorted { $0.deletedAt > $1.deletedAt })
+            version: 3, notes: notes + overflow,
+            tombstones: tombstones.values.sorted { $0.deletedAt > $1.deletedAt },
+            untouchedPages: untouchedPages, history: history)
     }
 
     private func notifySyncSnapshotChanged() {
@@ -324,8 +454,20 @@ final class NoteStore: ObservableObject {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let archive = try? decoder.decode(NoteArchive.self, from: data) else {
+        guard var archive = try? decoder.decode(NoteArchive.self, from: data) else {
             return NoteArchive(version: 3, notes: [], tombstones: [])
+        }
+        if let timestamps = archive.timestamps {
+            for index in archive.notes.indices {
+                let note = archive.notes[index]
+                guard let dates = timestamps[note.id.uuidString] else { continue }
+                var exact = SpotterNote(id: note.id, emoji: note.emoji, title: note.title, content: note.content,
+                    createdAt: Date(timeIntervalSinceReferenceDate: dates.created),
+                    updatedAt: Date(timeIntervalSinceReferenceDate: dates.edited),
+                    contentUpdatedAt: Date(timeIntervalSinceReferenceDate: dates.content), tint: note.tint)
+                exact.imageIDs = note.imageIDs
+                archive.notes[index] = exact
+            }
         }
         // Version 3 stores titles separately. The first save rewrites the file, so the
         // version 2 original is copied aside once in case the split needs to be undone.

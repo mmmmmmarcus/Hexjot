@@ -74,6 +74,12 @@ final class NoteEditorStyler {
         codeRanges = spans.filter { $0.kind == .codeBlock }.map(\.range)
         applyBlocks(spans, storage: storage, layout: layout)
 
+        apply(NoteEngine.highlightPattern, to: text) { match in
+            let range = match.range(at: 1)
+            guard range.location != NSNotFound else { return }
+            storage.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.36), range: range)
+            self.concealSyntax(around: range, in: match.range, storage: storage)
+        }
         apply(Self.bold, to: text) { match in
             guard let range = self.firstCapture(in: match) else { return }
             storage.addAttribute(.font, value: NotesTheme.Fonts.body(.traitBold), range: range)
@@ -237,6 +243,16 @@ final class NoteEditorStyler {
         for span in spans {
             switch span.kind {
             case .codeBlock:
+                CodeInk.enumerate(storage.string, in: span.range) { token, range in
+                    let color: UIColor = switch token {
+                    case .comment: .systemGreen
+                    case .string: .systemRed
+                    case .keyword: .systemPurple
+                    case .number: .systemBlue
+                    case .type: .systemTeal
+                    }
+                    storage.addAttribute(.foregroundColor, value: color, range: range)
+                }
                 storage.addAttribute(.font, value: NotesTheme.Fonts.monospaced, range: span.range)
                 storage.addAttribute(
                     .paragraphStyle, value: Self.indented(by: NotesTheme.Spacing.lg), range: span.range)

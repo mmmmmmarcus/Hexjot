@@ -245,10 +245,119 @@ struct NoteTests {
         }
 
         let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        do {
+            let sample = "- [ ] 购物"
+            func atEnd(_ text: String) -> NSRange { NSRange(location: text.utf16.count, length: 0) }
+            check("toggle at end of last task", "- [x] 购物",
+                  NoteEngine.togglingTask(in: sample, selection: atEnd(sample))?.text)
+            check("toggle after newline is ignored", true,
+                  NoteEngine.togglingTask(in: sample + "\n", selection: atEnd(sample + "\n")) == nil)
+            let fenced = "```swift\n- item\n" + sample
+            check("a fenced task is an example", true,
+                  NoteEngine.togglingTask(in: fenced, selection: atEnd(fenced)) == nil)
+            check("cannot move code", true,
+                  NoteEngine.movingListItem(in: fenced, at: fenced.utf16.count, by: -1) == nil)
+            let numbered = "9. A\n  - 子项\n10. B"
+            let move = NoteEngine.movingListItem(in: numbered, at: numbered.utf16.count, by: -1)
+            check("move preserves children and starting number", "9. B\n10. A\n  - 子项", move?.text)
+            check("caret follows item after renumber", 4, move?.selection.location)
+            check("drag to last sibling", "- B\n- C\n- A\n",
+                  NoteEngine.movingListItem(in: "- A\n- B\n- C\n", at: 2, by: 0, to: 9)?.text)
+            check("a blank separates lists", true,
+                  NoteEngine.movingListItem(in: "- A\n\n- B", at: 2, by: 1) == nil)
+            check("highlight is plain markdown", "==购物==",
+                  NoteEngine.applying(.highlight, to: "购物", selection: NSRange(location: 0, length: 2)).text)
+            let code = "```swift\nlet x = 5 // let\nprint(\"true\")\n```"
+            var tokens: [CodeInk.Token] = []
+            CodeInk.enumerate(code, in: NSRange(location: 0, length: code.utf16.count)) { token, _ in tokens.append(token) }
+            check("code tokens respect comments and strings", [.keyword, .number, .comment, .string], tokens)
+
+            let preciseURL = directory.appendingPathComponent("offline.json")
+            let preciseDate = fixedDate.addingTimeInterval(0.987)
+            let offline = NoteStore(fileURL: preciseURL, defaults: defaults, now: { preciseDate })
+            let offlineID = offline.notes[3].id
+            offline.updateContent("edited offline", for: offlineID)
+            await offline.flush()
+            let relaunched = NoteStore(fileURL: preciseURL, defaults: defaults, now: { preciseDate })
+            check("fractional date survives restart", preciseDate, relaunched.notes[3].updatedAt)
+            var earlier = relaunched.notes[3]
+            earlier.updatedAt = fixedDate.addingTimeInterval(0.121)
+            earlier.content = ""
+            relaunched.applyRemoteSnapshot(NoteSyncSnapshot(notes: [earlier], tombstones: []))
+            check("an earlier remote clear cannot overwrite offline edits", "edited offline", relaunched.notes[3].content)
+            earlier.updatedAt = preciseDate.addingTimeInterval(1)
+            relaunched.applyRemoteSnapshot(NoteSyncSnapshot(notes: [earlier], tombstones: []))
+            check("a newer remote clear archives local text", "edited offline", relaunched.history.first?.note.content)
+            await relaunched.flush()
+
+            let url = directory.appendingPathComponent("media.json")
+            let mediaStore = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
+            let page = mediaStore.notes[4].id
+            mediaStore.positions.save(page, caret: 1, scroll: 132)
+            let reopenedPositions = NotePositions(defaults: defaults)
+            check("reading position survives relaunch", 132, reopenedPositions.read(page, in: "hello").scroll)
+            check("caret cannot split emoji", 0, reopenedPositions.read(page, in: "😄").caret)
+            check("another page starts at top", 0, reopenedPositions.read(UUID(), in: "hello").scroll)
+            let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+            let key = try mediaStore.images.save(png)
+            check("reject a mislabeled image", nil, try? mediaStore.images.save(Data("plain".utf8)))
+            check("reject mismatched bytes", nil, try? mediaStore.images.save(png, expected: String(repeating: "0", count: 64)))
+            check("reject paths in a manifest", true, mediaStore.images.file("../notes.json") == nil)
+            try mediaStore.addImage(key, to: page)
+            try mediaStore.addImage(key, to: page)
+            let note = mediaStore.notes[4]
+            check("only one copy per image", [key], note.imageIDs)
+            check("an image alone can be cleared", true, note.canClear)
+            let record = try NoteCloudRecord.upload(.note(note), systemFields: nil, images: mediaStore.images)
+            let destination = NoteImages(directory: directory.appendingPathComponent("other"))
+            check("missing local images block an upload", true,
+                  (try? NoteCloudRecord.upload(.note(note), systemFields: nil, images: destination)) == nil)
+            let downloaded = try NoteCloudRecord.download(record, images: destination)
+            check("cloud round trip", .note(note), downloaded)
+            check("download has a local thumbnail", true, destination.thumbnail(key, pixels: 8) != nil)
+            var empty = note
+            empty.imageIDs = []
+            check("attachment changes affect sync digest", false,
+                  NoteCloudRecord.digest(.note(note)) == NoteCloudRecord.digest(.note(empty)))
+            NoteCloudRecord.populate(record, with: .note(empty))
+            check("remove cloud assets and manifest", true, record["images"] == nil && record.encryptedValues["imageIDs"] == nil)
+
+            mediaStore.clear(page)
+            check("reset on clear", 0, reopenedPositions.read(page, in: "hello").scroll)
+            await mediaStore.flush()
+            let second = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
+            check("cleared image archived on disk", [key], second.history.first?.note.imageIDs)
+            check("cleared page has no images", [], second.notes[4].imageIDs)
+            second.updateContent("keep this", for: page)
+            if let snapshot = second.history.first { second.restore(snapshot) }
+            check("restore images", [key], second.notes[4].imageIDs)
+            check("back up new text before restoring", "keep this", second.history.first?.note.content)
+            await second.flush()
+            let later = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate.addingTimeInterval(61 * 86400) })
+            check("expire history", true, later.history.isEmpty)
+            check("live images survive history expiry", true, later.images.file(key) != nil)
+            await later.flush()
+        } catch {
+            failures += 1
+            print("FAIL  attachment or history test threw", error)
+        }
+
         let store = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
-        check("window transparency defaults to zero", 0.0, store.windowTransparency)
+        let pageIDs = store.notes.map(\.id)
+        check("six distinct pages on a fresh install", 6, Set(pageIDs).count)
+        check("default markers are ordered keycaps", ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"],
+              store.notes.compactMap(\.emoji))
+        check("all keycaps pass the emoji picker validation", true,
+              store.notes.compactMap(\.emoji).allSatisfy(NoteEngine.isSingleEmoji))
+        check("welcome opens first", pageIDs[0], store.selectedID)
+        check("first page introduces Hexjot", true, store.notes[0].title.contains("Hexjot"))
+        check("second page has a working example", true, store.notes[1].content.contains("- [ ]"))
+        check("last four titles and bodies are empty", true,
+              store.notes.suffix(4).allSatisfy { $0.title.isEmpty && $0.content.isEmpty })
+        check("untouched pages do not overwrite cloud data", 0, store.syncSnapshot.notes.count)
+        check("new pages default to 42 percent transparency", 0.42, store.windowTransparency)
         store.setWindowTransparency(0.35)
-        check("window transparency snaps to medium", 0.45, store.windowTransparency)
+        check("transparency supports individual percentages", 0.35, store.windowTransparency)
         check("background defaults to plain", NoteBackgroundStyle.plain, store.backgroundStyle)
         store.setBackgroundStyle(.linedPaper)
         check("background switches to lined paper", NoteBackgroundStyle.linedPaper, store.backgroundStyle)
@@ -269,19 +378,40 @@ struct NoteTests {
         check("a title never holds a line break", "Persisted ", store.selectedNote?.title)
         store.setTitle("Persisted", for: store.selectedID!)
         check("seven selectable tints", 7, NoteTint.selectable.count)
-        check("three transparency presets", 3, NoteTransparency.allCases.count)
+        check("nonfinite transparency is safe", 0.0, NoteAppearance.clamped(.nan))
+        check("transparency upper bound", 0.95, NoteAppearance.clamped(2))
+        check("transparency lower bound", 0.0, NoteAppearance.clamped(-1))
+        check("invalid hex tint", nil, NoteTint(rawValue: "#zzzzzz"))
+        check("legacy tints read", NoteTint.mint, NoteTint(rawValue: "mint"))
+        check("custom RGB tint name", "#FFA700", NoteTint.custom(255, 167, 0).rawValue)
         await store.flush()
         let reopened = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
-        check("persist count", 1, reopened.notes.count)
+        check("persist all six pages", pageIDs, reopened.notes.map(\.id))
         check("persist content", "# Persisted\nBody", reopened.selectedNote?.content)
         check("persist title", "Persisted", reopened.selectedNote?.title)
         check("persist Emoji", "📌", reopened.selectedNote?.emoji)
-        check("window transparency persists", 0.45, reopened.windowTransparency)
+        check("window transparency persists", 0.35, reopened.windowTransparency)
         check("background style persists", NoteBackgroundStyle.linedPaper, reopened.backgroundStyle)
+        reopened.select(reopened.notes[1])
+        check("page two keeps its own transparency", 0.42, reopened.windowTransparency)
+        check("page two keeps its own style", NoteBackgroundStyle.plain, reopened.backgroundStyle)
+        reopened.setBackgroundStyle(.gridPaper)
+        reopened.setBackgroundStyle(.transparent)
+        let styled = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
+        check("clear background persists", NoteBackgroundStyle.transparent, styled.backgroundStyle)
+        check("paper survives changing modes", NoteBackgroundStyle.gridPaper, styled.preferredPaper)
+        styled.select(styled.notes[2])
+        defaults.set(0.45, forKey: "note.window-transparency")
         defaults.set("graph-paper", forKey: "note.background-style")
         check("an unknown background reads as plain", NoteBackgroundStyle.plain,
               NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate }).backgroundStyle)
         defaults.set(NoteBackgroundStyle.linedPaper.rawValue, forKey: "note.background-style")
+
+        let oldDefaults = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
+        check("previous global background carries over", NoteBackgroundStyle.linedPaper, oldDefaults.backgroundStyle)
+        check("previous global transparency carries over", 0.45, oldDefaults.windowTransparency)
+        reopened.select(reopened.notes[0])
+        check("page one still has its settings", 0.35, reopened.windowTransparency)
 
         // Lined Paper geometry: Clackety Clack's dirty-rect row range, pixel snapping and continuation.
         check("paper rows cover only the dirty rect", 2...4,
@@ -306,36 +436,25 @@ struct NoteTests {
         check("a rule sits mid-gap below the descent", 5.0 as CGFloat, NotePaperRules.ruleDepth(descent: 3))
         check("a ruled row adds the paper spacing", 20.0 as CGFloat, NotePaperRules.rowHeight(lineHeight: 16))
 
-        let secondID = reopened.createNote(title: "Second")
+        check("previous wraps to six", pageIDs[5], reopened.selectAdjacent(.previous)?.id)
+        check("next wraps to one", pageIDs[0], reopened.selectAdjacent(.next)?.id)
+        reopened.select(reopened.notes[1])
+        reopened.setTint(.blue, for: pageIDs[1])
+        reopened.clear(pageIDs[1])
         await reopened.flush()
-        check("create selects", secondID, reopened.selectedID)
-        check("create keeps the title apart from the body", ["Second", ""],
-            [reopened.selectedNote?.title ?? "-", reopened.selectedNote?.content ?? "-"])
-        let previousNote = reopened.selectAdjacent(.previous)
-        check("previous note wraps backward through note order", "# Persisted\nBody", previousNote?.content)
-        let nextNote = reopened.selectAdjacent(.next)
-        check("next note wraps forward through note order", secondID, nextNote?.id)
-        if let selected = reopened.selectedNote { reopened.delete(selected) }
-        await reopened.flush()
-        check("delete note", 1, reopened.notes.count)
-        check("delete persists tombstone", 1, reopened.syncSnapshot.tombstones.count)
-        let afterDelete = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
-        check("reopen keeps tombstone", reopened.syncSnapshot.tombstones, afterDelete.syncSnapshot.tombstones)
-
-        let emptyID = reopened.createNote(content: " \n\t")
-        check("exit cleanup removes whitespace-only notes", 1, reopened.deleteEmptyNotes())
-        check("exit cleanup preserves nonempty notes", 1, reopened.notes.count)
-        check("exit cleanup selects a remaining note", reopened.notes.first?.id, reopened.selectedID)
-        check(
-            "exit cleanup records a tombstone", true,
-            reopened.syncSnapshot.tombstones.contains { $0.id == emptyID })
+        let cleared = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
+        check("cleared tips stay empty after restart", ["", ""],
+              [cleared.notes[1].title, cleared.notes[1].content])
+        check("clearing keeps color and emoji", true,
+              cleared.notes[1].emoji == "2️⃣" && cleared.notes[1].tint == .blue)
+        check("clearing syncs as a normal edit", "", cleared.syncSnapshot.notesByID[pageIDs[1]]?.content)
+        check("clearing never creates tombstones", [], cleared.syncSnapshot.tombstones)
+        check("cleared page stays selected", pageIDs[1], cleared.selectedID)
 
         let synced = SpotterNote(content: "# Synced", createdAt: fixedDate)
-        reopened.replace(notes: [synced], selectedID: synced.id)
-        await reopened.flush()
-        check("sync replaces notes", [synced], reopened.notes)
-        check("sync restores selected note", synced.id, reopened.selectedID)
-
+        reopened.applyRemoteSnapshot(NoteSyncSnapshot(notes: [synced], tombstones: []))
+        check("a legacy note fills a free slot", synced.id, reopened.notes[2].id)
+        reopened.select(synced)
         let document = NoteSyncDocument(notes: reopened.notes, selectedID: reopened.selectedID)
         let encodedDocument = try! document.encoded()
         let decodedDocument = try! NoteSyncDocument(json: encodedDocument)
@@ -349,7 +468,8 @@ struct NoteTests {
         check("newer remote edit wins", "# Remote", reopened.selectedNote?.content)
         let tiedDeletion = NoteTombstone(id: synced.id, deletedAt: newerDate)
         reopened.applyRemoteSnapshot(NoteSyncSnapshot(notes: [], tombstones: [tiedDeletion]))
-        check("deletion wins an exact timestamp tie", nil, reopened.selectedNote)
+        check("deletion wins an exact timestamp tie", nil, reopened.syncSnapshot.notesByID[synced.id])
+        check("a deleted legacy note leaves a usable page", pageIDs[2], reopened.selectedID)
 
         let olderEdit = SpotterNote(
             id: synced.id, content: "# Older", createdAt: fixedDate, updatedAt: fixedDate)
@@ -374,7 +494,10 @@ struct NoteTests {
                 NoteSyncSnapshot(notes: [laterEdit], tombstones: []),
                 with: NoteSyncSnapshot(notes: [], tombstones: [tiedDeletion])))
         reopened.applyRemoteSnapshot(NoteSyncSnapshot(notes: [laterEdit], tombstones: []))
-        check("the store refuses to resurrect a deleted note", nil, reopened.selectedNote)
+        check("the store refuses to resurrect a deleted note", nil, reopened.syncSnapshot.notesByID[synced.id])
+        await reopened.flush()
+        let afterDelete = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
+        check("reopen keeps tombstone", [tiedDeletion], afterDelete.syncSnapshot.tombstones)
 
         let futureDocument = Data(
             "{\"version\":2,\"notes\":[],\"selectedID\":null}".utf8)
@@ -521,56 +644,59 @@ struct NoteTests {
         let stripSuite = "spotter.note.strip.tests.\(UUID().uuidString)"
         let stripDefaults = UserDefaults(suiteName: stripSuite)!
         defer { stripDefaults.removePersistentDomain(forName: stripSuite) }
-        var stripClock = fixedDate
-        let strip = NoteStore(fileURL: stripFile, defaults: stripDefaults, now: { stripClock })
-        strip.updateSelectedContent("# Oldest")
-        let oldestID = strip.selectedID!
-        stripClock = fixedDate.addingTimeInterval(10)
-        let middleID = strip.createNote(title: "Middle")
-        strip.setEmoji("🧭", for: middleID)
-        stripClock = fixedDate.addingTimeInterval(20)
-        let newestID = strip.createNote(title: "Newest")
-        strip.setEmoji("🆕", for: newestID)
-        check("markers run newest first", [newestID, middleID, oldestID], strip.notes.map(\.id))
-        check("each marker is its own Note's Emoji", ["🆕", "🧭", nil], strip.notes.map(\.emoji))
-        stripClock = fixedDate.addingTimeInterval(25)
-        strip.setEmoji("🧩", for: middleID)
-        check("changing an Emoji does not reorder", [newestID, middleID, oldestID], strip.notes.map(\.id))
-        strip.setTitle("Middle renamed", for: middleID)
-        check("renaming moves the Note to the front", [middleID, newestID, oldestID], strip.notes.map(\.id))
-        strip.setTitle("Middle", for: middleID)
-        // Restore the order the remaining checks expect: newest, middle, oldest.
-        stripClock = fixedDate.addingTimeInterval(26)
-        strip.setTitle("Newest!", for: newestID)
-        strip.setTitle("Newest", for: newestID)
-        strip.select(strip.notes.first { $0.id == newestID }!)
-        check("a new Note is the one selected", newestID, strip.selectedID)
-        strip.select(strip.notes[2])
-        stripClock = fixedDate.addingTimeInterval(30)
-        strip.updateSelectedContent("# Oldest\nedited")
-        check("an edit moves its marker to the front", [oldestID, newestID, middleID], strip.notes.map(\.id))
-        check("an edit keeps its Note selected", oldestID, strip.selectedID)
-        check("previous wraps from the first marker to the last", middleID, strip.selectAdjacent(.previous)?.id)
-        check("next wraps from the last marker to the first", oldestID, strip.selectAdjacent(.next)?.id)
-        check("next steps to the following marker", newestID, strip.selectAdjacent(.next)?.id)
+        let strip = NoteStore(fileURL: stripFile, defaults: stripDefaults, now: { newerDate })
+        check("fresh devices use identical IDs", pageIDs, strip.notes.map(\.id))
+        strip.select(strip.notes[4])
+        strip.setTitle("Fifth", for: pageIDs[4])
+        strip.setEmoji("🧭", for: pageIDs[4])
+        strip.updateSelectedContent("A new idea")
+        check("title, emoji and text edits keep the order", pageIDs, strip.notes.map(\.id))
+        check("edits keep selection", pageIDs[4], strip.selectedID)
+        strip.applyRemoteSnapshot(cleared.syncSnapshot)
+        cleared.applyRemoteSnapshot(strip.syncSnapshot)
+        check("two offline installs converge on six pages", pageIDs, cleared.notes.map(\.id))
+        check("remote fifth page follows its own position", "A new idea", cleared.notes[4].content)
+        check("remote clear does not restore tips", "", strip.notes[1].title)
+        check("existing first page survives sync", "# Persisted\nBody", strip.notes[0].content)
         await strip.flush()
-        let stripReopened = NoteStore(fileURL: stripFile, defaults: stripDefaults, now: { stripClock })
-        check("the open Note is remembered across launches", newestID, stripReopened.selectedID)
-        check("the order is remembered across launches", [oldestID, newestID, middleID], stripReopened.notes.map(\.id))
-        let spareID = strip.createNote(title: "Spare")
-        strip.select(strip.notes[2])
-        strip.delete(strip.notes[0])
-        check("deleting another Note leaves the selection alone", newestID, strip.selectedID)
-        check("the deleted Note leaves the strip", [oldestID, newestID, middleID], strip.notes.map(\.id))
-        check("the deleted Note is tombstoned", true, strip.syncSnapshot.tombstones.contains { $0.id == spareID })
-        strip.delete(strip.notes[1])
-        check("deleting the open Note selects the one that takes its place", middleID, strip.selectedID)
-        strip.delete(strip.notes[1])
-        check("deleting the last marker selects the one before it", oldestID, strip.selectedID)
-        strip.delete(strip.notes[0])
-        check("deleting the only Note leaves nothing selected", nil, strip.selectedID)
-        check("an empty strip has nowhere to navigate", nil, strip.selectAdjacent(.next)?.id)
-        check("an empty store still creates and selects", strip.createNote(), strip.selectedID)
+        let stripReopened = NoteStore(fileURL: stripFile, defaults: stripDefaults, now: { newerDate })
+        check("the open page is remembered", pageIDs[4], stripReopened.selectedID)
+        check("all markers stay in place", pageIDs, stripReopened.notes.map(\.id))
+        check("a custom marker persists", "🧭", stripReopened.notes[4].emoji)
+
+        let removed = NoteTombstone(id: pageIDs[0], deletedAt: newerDate)
+        for device in [strip, cleared] {
+            device.applyRemoteSnapshot(NoteSyncSnapshot(notes: [], tombstones: [removed]))
+        }
+        check("an older client can’t remove a slot", 6, strip.notes.count)
+        check("remote deletion never resurrects welcome", "", strip.notes[0].content)
+        check("deleted ID stays retired", false, strip.notes.contains { $0.id == removed.id })
+        check("both devices agree on its successor", strip.notes[0].id, cleared.notes[0].id)
+
+        let oldFile = directory.appendingPathComponent("old.json")
+        let oldNotes = (0..<8).map { i in
+            SpotterNote(emoji: "📌", title: "Old \(i)", content: "Body \(i)",
+                        createdAt: fixedDate.addingTimeInterval(Double(i)))
+        }
+        let oldDocument = NoteSyncDocument(notes: oldNotes, selectedID: oldNotes[3].id)
+        try! oldDocument.encoded().write(to: oldFile)
+        stripDefaults.set(oldNotes[3].id.uuidString, forKey: "note.selected-id")
+        let oldStore = NoteStore(fileURL: oldFile, defaults: stripDefaults, now: { newerDate })
+        check("only six older notes are visible", Array(oldNotes.suffix(6).reversed()), oldStore.notes)
+        check("legacy selection is restored", oldNotes[3].id, oldStore.selectedID)
+        let inPlace = oldStore.notes.map(\.id)
+        oldStore.updateSelectedContent("Revised")
+        await oldStore.flush()
+        let migrated = NoteStore(fileURL: oldFile, defaults: stripDefaults, now: { newerDate })
+        check("legacy edits never shift slots", inPlace, migrated.notes.map(\.id))
+        check("all older records remain available to sync", 8, migrated.syncSnapshot.notes.count)
+        check("overflow survives relaunch", oldNotes[0], migrated.syncSnapshot.notesByID[oldNotes[0].id])
+        check("no legacy record was deleted", [], migrated.syncSnapshot.tombstones)
+        check("remote legacy batch uses the same order", inPlace, {
+            let device = NoteStore(fileURL: directory.appendingPathComponent("device.json"), defaults: stripDefaults)
+            device.applyRemoteSnapshot(NoteSyncSnapshot(notes: oldNotes.reversed(), tombstones: []))
+            return device.notes.map(\.id)
+        }())
 
         // Tints: a color is a user modification that syncs, but never one that reorders the list.
         let tintFile = directory.appendingPathComponent("tints.json")
@@ -582,7 +708,8 @@ struct NoteTests {
         tinted.updateSelectedContent("First")
         let firstID = tinted.selectedID!
         clock = fixedDate.addingTimeInterval(10)
-        let latestID = tinted.createNote(content: "Second")
+        tinted.select(tinted.notes[1])
+        tinted.updateSelectedContent("Second")
         check("a new note starts untinted", nil, tinted.selectedNote?.tint)
 
         clock = fixedDate.addingTimeInterval(20)
@@ -591,11 +718,11 @@ struct NoteTests {
         check("tint applies", NoteTint.blue, recolored?.tint)
         check("tint bumps the sync timestamp", clock, recolored?.updatedAt)
         check("tint leaves the order timestamp alone", fixedDate, recolored?.contentUpdatedAt)
-        check("tint does not reorder the list", latestID, tinted.notes.first?.id)
+        check("tint does not reorder the list", firstID, tinted.notes.first?.id)
         await tinted.flush()
         let reopenedTints = NoteStore(fileURL: tintFile, defaults: tintDefaults, now: { clock })
         check("tint persists", NoteTint.blue, reopenedTints.notes.first { $0.id == firstID }?.tint)
-        check("reopening keeps the untinted order", latestID, reopenedTints.notes.first?.id)
+        check("reopening keeps the untinted order", firstID, reopenedTints.notes.first?.id)
         reopenedTints.setTint(nil, for: firstID)
         check("a tint can be cleared", nil, reopenedTints.notes.first { $0.id == firstID }?.tint)
 
@@ -697,6 +824,13 @@ struct NoteTests {
         check("a record is named by the Note's id", cloudNote.id.uuidString, noteRecord.recordID.recordName)
         check("a record lives in the Notes zone", NoteCloudRecord.zoneID, noteRecord.recordID.zoneID)
         check("a Note round-trips through its record", NoteSyncItem.note(cloudNote), NoteCloudRecord.item(from: noteRecord))
+        var customNote = cloudNote
+        customNote.tint = .custom(0, 35, 255)
+        let customRecord = NoteCloudRecord.makeRecord(for: .note(customNote), systemFields: nil)
+        check("custom tint round-trips through CloudKit", NoteSyncItem.note(customNote), NoteCloudRecord.item(from: customRecord))
+        let customData = try? JSONEncoder().encode(customNote)
+        check("custom tint round-trips through archive", customNote.tint,
+              customData.flatMap { try? JSONDecoder().decode(SpotterNote.self, from: $0) }?.tint)
         let cloudDeletion = NoteTombstone(id: cloudNote.id, deletedAt: cloudDate.addingTimeInterval(60))
         NoteCloudRecord.populate(noteRecord, with: .tombstone(cloudDeletion))
         check("a deletion overwrites the Note's record", NoteSyncItem.tombstone(cloudDeletion),
@@ -776,9 +910,6 @@ struct NoteTests {
 
         // ── Settings: shortcut labels and update versions ──────────────────────────────────────
         check("the default shortcut reads as Control-Option-Command-Period", "⌃⌥⌘.", HotKey.defaultOpen.displayString)
-        check("a new note adds Shift", "⌃⌥⇧⌘.", HotKey.defaultOpen.newNoteVariant?.displayString)
-        check("a shortcut with Shift has no new-note variant", nil,
-            HotKey(keyCode: 45, modifiers: 256 | 512, label: "n").newNoteVariant)
         check("a typed key is shown uppercased", "⌘N", HotKey(keyCode: 45, modifiers: 256, label: "n").displayString)
         check("Space is named", "⌥Space", HotKey(keyCode: 49, modifiers: 2048, label: " ").displayString)
         check("a shortcut round-trips through defaults", HotKey.defaultOpen,

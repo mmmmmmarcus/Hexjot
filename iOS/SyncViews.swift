@@ -24,7 +24,7 @@ struct SyncBanner: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens Sync")
+            .accessibilityHint("Opens Settings")
             .font(.footnote)
             .padding(NotesTheme.Spacing.lg)
             .frame(minHeight: NotesTheme.Size.markerHeight)
@@ -38,30 +38,53 @@ struct SyncBanner: View {
     }
 }
 
-/// The iCloud sync status and a way to sync right away.
-struct SyncSettingsView: View {
+struct MobileSettingsView: View {
     @ObservedObject var sync: NoteCloudSyncManager
 
+    @EnvironmentObject private var model: NotesModel
     @Environment(\.dismiss) private var dismiss
+    @State private var letter = AppIconPicker.currentLetter
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent("Status") {
-                        Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
+                if UIApplication.shared.supportsAlternateIcons {
+                    Section {
+                        NavigationLink {
+                            AppIconPicker(isWelcome: false)
+                        } label: {
+                            Label {
+                                LabeledContent("App Icon", value: letter)
+                            } icon: {
+                                Image("Preview-\(letter)")
+                                    .resizable()
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                        }
                     }
+                }
+                Section {
+                    if model.setup == .local {
+                        Button("Enable iCloud Sync", systemImage: "icloud") {
+                            model.finishSetup(syncEnabled: true)
+                        }
+                    } else {
+                        Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
+                            Task { await sync.syncNow() }
+                        }
+                        .disabled(sync.isWorking || sync.account != .available)
+                    }
+                } header: {
+                    Text("iCloud Sync")
                 } footer: {
                     Text("Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account.")
                 }
-                Section {
-                    Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") {
-                        Task { await sync.syncNow() }
-                    }
-                    .disabled(sync.isWorking || sync.account != .available)
-                }
             }
-            .navigationTitle("Sync")
+            .onAppear { letter = AppIconPicker.currentLetter }
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

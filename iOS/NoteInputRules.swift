@@ -13,6 +13,8 @@ enum NoteTouchCommand: Equatable {
     case inline(NoteMarkdownCommand)
     case block(NoteBlockFormat)
     case checklist
+    case toggleTask
+    case move(Int)
     case indent(NoteIndentDirection)
 }
 
@@ -94,6 +96,10 @@ enum NoteInputRules {
 
         let result: NoteEditResult
         switch command {
+        case .toggleTask:
+            return NoteEngine.togglingTask(in: text, selection: selection)
+        case .move(let step):
+            return NoteEngine.movingListItem(in: text, at: selection.location, by: step)
         case .inline(let inline):
             result = NoteEngine.applying(inline, to: text, selection: selection)
         case .indent(let direction):
@@ -113,28 +119,6 @@ enum NoteInputRules {
             result = keepingCaret(applyingBlock(format, to: text, selection: selection), from: selection)
         }
         return result.text == text ? nil : result
-    }
-
-    /// The smallest replacement that turns `old` into `new`, so applying a command does not relay out the whole Note.
-    static func difference(from old: String, to new: String) -> (range: NSRange, replacement: String) {
-        let before = old as NSString
-        let after = new as NSString
-        let limit = min(before.length, after.length)
-        var prefix = 0
-        while prefix < limit, before.character(at: prefix) == after.character(at: prefix) { prefix += 1 }
-        var suffix = 0
-        while suffix < limit - prefix,
-            before.character(at: before.length - 1 - suffix) == after.character(at: after.length - 1 - suffix)
-        {
-            suffix += 1
-        }
-        // Never split a surrogate pair: an edit has to begin and end on whole characters.
-        while prefix > 0, UTF16.isLeadSurrogate(before.character(at: prefix - 1)) { prefix -= 1 }
-        while suffix > 0, UTF16.isTrailSurrogate(before.character(at: before.length - suffix)) { suffix -= 1 }
-        return (
-            NSRange(location: prefix, length: before.length - prefix - suffix),
-            after.substring(with: NSRange(location: prefix, length: after.length - prefix - suffix))
-        )
     }
 
     private static func applyingBlock(

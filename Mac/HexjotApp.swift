@@ -14,7 +14,6 @@ struct HexjotApp: App {
                     }
                 }
                 CommandGroup(replacing: .newItem) {
-                    Button("New Note") { workspace.show(new: true) }.keyboardShortcut("n")
                     Button("Show Notes") { workspace.show() }.keyboardShortcut("0")
                 }
                 CommandMenu("Notes") { NoteList(store: workspace.store, workspace: workspace) }
@@ -27,11 +26,14 @@ private struct NoteList: View {
     let workspace: Workspace
 
     var body: some View {
-        ForEach(store.notes) { note in
+        Button("Find in Note…") { store.findInPage() }.keyboardShortcut("f")
+        Divider()
+        ForEach(Array(store.notes.enumerated()), id: \.element.id) { index, note in
             Button(note.label) {
                 store.select(note)
                 workspace.show()
             }
+            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
         }
     }
 }
@@ -53,21 +55,22 @@ final class Workspace: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         sync.start()
+        Task { await sync.syncNow() }
         show()
         hotKeys.onToggle = { [weak self] in
             guard let self else { return }
             if let window = self.window, window.isVisible { window.close() } else { self.show() }
         }
-        hotKeys.onNewNote = { [weak self] in self?.show(new: true) }
         hotKeys.start()
         updates.checkIfDue()
         // The Notes window floats, so Settings floats too or it would open behind it.
         NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
         ) { notification in
-            guard let window = notification.object as? NSWindow,
-                  window.identifier?.rawValue.contains("Settings") == true else { return }
-            MainActor.assumeIsolated { window.level = .floating }
+            guard let window = notification.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                if window.identifier?.rawValue.contains("Settings") == true { window.level = .floating }
+            }
         }
     }
 
@@ -86,8 +89,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
         return false
     }
 
-    func show(new: Bool = false) {
-        if new { _ = store.createNote() }
+    func show() {
         if window == nil {
             let view = NoteView(store: store) { [weak self] in self?.window?.close() }
             let host = NSHostingView(rootView: view)
@@ -120,8 +122,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        // A new Note starts at its title; an existing one returns to its body.
-        if new { store.requestTitleFocus() } else { store.requestEditorFocus() }
+        store.requestEditorFocus()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

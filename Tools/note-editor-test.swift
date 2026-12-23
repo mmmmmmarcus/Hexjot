@@ -31,6 +31,7 @@ struct NoteEditorTests {
         titlePrefixIsProtected()
         chineseTitleComposition()
         documentSwitch()
+        pageFeatures()
         externalUpdate()
         emptyTitleCaret()
         listSplitting()
@@ -107,6 +108,17 @@ struct NoteEditorTests {
         expect(abs(line("line one").x - plainX) < 0.01, "plain restores the original text edge")
         expect(view.textContainerInset == plainInset, "plain restores the original inset")
         expect(abs(line("line two").top - line("line one").top - plainLineHeight) < 0.01, "plain restores line spacing")
+
+        let selection = NSRange(location: 9, length: 4)
+        view.setSelectedRange(selection)
+        for style in NoteBackgroundStyle.allCases {
+            coordinator.update(from: editor(style))
+            expect(view.string == source as String, "switching to \(style) preserves Markdown")
+            expect(view.selectedRange() == selection, "switching to \(style) preserves the selection")
+            if style != .linedPaper {
+                expect(abs(line("line one").x - plainX) < 0.01, "\(style) has no ruled margin")
+            }
+        }
     }
 
     static func listCopyPaste() {
@@ -279,6 +291,85 @@ struct NoteEditorTests {
         expect(document.text == expected, "commit reaches the document binding")
         coordinator.update(from: document.editor)
         expect(view.string == expected && !view.hasMarkedText(), "refresh after commit is stable")
+    }
+
+    static func pageFeatures() {
+        let suite = "hexjot.editor.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let positions = NotePositions(defaults: defaults)
+        let first = Document(String(repeating: "第一个条目\n", count: 100))
+        let next = Document("==text==\n`==literal==`\n```swift\nlet a = 1\n```\n- [ ] item")
+        var a = first.editor, b = next.editor
+        a.positions = positions
+        b.positions = positions
+        let coordinator = a.makeCoordinator()
+        let scroll = a.makeScrollView(coordinator: coordinator)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = scroll
+        defer { withExtendedLifetime(window) {} }
+        let view = scroll.documentView as! NSTextView
+        window.makeFirstResponder(view)
+        coordinator.refreshScroller()
+        view.setSelectedRange(NSRange(location: 111, length: 0))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 320))
+        let y = scroll.contentView.bounds.minY
+        expect(y > 100, "fixture is scrolled")
+        coordinator.update(from: b)
+        expect(view.selectedRange().location == 0 && scroll.contentView.bounds.minY == 0, "new note starts at top")
+        func attribute(_ key: NSAttributedString.Key, _ text: String) -> Any? {
+            view.textStorage?.attribute(key, at: (view.string as NSString).range(of: text).location, effectiveRange: nil)
+        }
+        expect(attribute(.backgroundColor, "text") != nil, "highlight renders on prose")
+        expect(attribute(.backgroundColor, "literal") == nil, "inline code stays literal")
+        expect((attribute(.foregroundColor, "let") as? NSColor) != (attribute(.foregroundColor, "1") as? NSColor),
+               "code keyword and number have distinct colors")
+        let end = view.string.utf16.count
+        view.setSelectedRange(NSRange(location: end, length: 0))
+        coordinator.update(from: a)
+        expect(view.selectedRange().location == 111, "first page restores caret")
+        expect(abs(scroll.contentView.bounds.minY - y) < 1, "first page restores scroll")
+        coordinator.update(from: b)
+        expect(view.selectedRange().location == end, "second page restores its own caret")
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36)!
+        expect(view.performKeyEquivalent(with: key) && next.text.hasSuffix("- [x] item"), "Cmd Return toggles task")
+        view.undoManager?.undo()
+        expect(view.string.hasSuffix("- [ ] item"), "undo task edit")
+        b.findRequest = 1
+        coordinator.update(from: b)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+        expect(scroll.isFindBarVisible, "page find opens AppKit find bar")
+        let list = Document("- [ ] first\n  - child\n- last")
+        coordinator.update(from: list.editor)
+        func mouse(_ type: NSEvent.EventType, at text: String) -> NSEvent {
+            let layout = view.layoutManager!
+            layout.ensureLayout(for: view.textContainer!)
+            let glyph = layout.glyphRange(forCharacterRange: (view.string as NSString).range(of: text), actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyph, in: view.textContainer!)
+            let point = NSPoint(x: view.textContainerOrigin.x + rect.midX, y: view.textContainerOrigin.y + rect.midY)
+            return NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        view.mouseDown(with: mouse(.leftMouseDown, at: "- [ ] "))
+        view.mouseUp(with: mouse(.leftMouseUp, at: "- [ ] "))
+        expect(list.text.hasPrefix("- [x]"), "single click on marker toggles without moving")
+        if list.text.hasPrefix("- [x]") {
+            view.mouseDown(with: mouse(.leftMouseDown, at: "- [x] "))
+            view.mouseDragged(with: mouse(.leftMouseDragged, at: "last"))
+            view.mouseUp(with: mouse(.leftMouseUp, at: "last"))
+            expect(list.text == "- last\n- [x] first\n  - child", "dragging a task carries children without toggling")
+        }
+        let screen = NSRect(x: 0, y: 0, width: 1000, height: 1000)
+        let frame = NSRect(x: 30, y: 500, width: 440, height: 420)
+        func resize(_ height: CGFloat) -> NSRect {
+            NoteMarkdownEditor.Coordinator.fittedFrame(frame, screen: screen, minimum: 180, chrome: 90, content: height)
+        }
+        expect(resize(1).height == 180, "short notes respect minimum")
+        expect(resize(250).maxY == frame.maxY && resize(250).height == 340, "resize preserves top edge")
+        expect(resize(5000).height == 850, "long notes leave room for scrolling")
     }
 
     static func documentSwitch() {

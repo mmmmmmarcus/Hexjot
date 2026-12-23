@@ -12,6 +12,8 @@ enum NoteCloudRecord {
     static let zoneID = CKRecordZone.ID(zoneName: "Notes", ownerName: CKCurrentUserDefaultName)
 
     private enum Field {
+        static let images = "images"
+        static let imageIDs = "imageIDs"
         static let content = "content"
         static let title = "title"
         static let emoji = "emoji"
@@ -35,6 +37,8 @@ enum NoteCloudRecord {
             record.encryptedValues[Field.emoji] = note.emoji
             record.encryptedValues[Field.content] = note.content
             record.encryptedValues[Field.tint] = note.tint?.rawValue
+            record.encryptedValues[Field.imageIDs] = note.imageIDs.isEmpty ? nil : note.imageIDs.joined(separator: ",")
+            if note.imageIDs.isEmpty { record[Field.images] = nil }
             record[Field.createdAt] = note.createdAt
             record[Field.updatedAt] = note.updatedAt
             record[Field.contentUpdatedAt] = note.contentUpdatedAt
@@ -44,6 +48,8 @@ enum NoteCloudRecord {
             record.encryptedValues[Field.emoji] = nil
             record.encryptedValues[Field.content] = nil
             record.encryptedValues[Field.tint] = nil
+            record.encryptedValues[Field.imageIDs] = nil
+            record[Field.images] = nil
             record[Field.createdAt] = nil
             record[Field.updatedAt] = nil
             record[Field.contentUpdatedAt] = nil
@@ -56,6 +62,32 @@ enum NoteCloudRecord {
             ?? CKRecord(recordType: recordType, recordID: recordID(for: item.id))
         populate(record, with: item)
         return record
+    }
+
+    /// Keep the assets on the same record as their ordered manifest. CloudKit
+    /// then resolves a conflict for a complete page, including its images.
+    static func upload(_ item: NoteSyncItem, systemFields: Data?, images: NoteImages) throws -> CKRecord {
+        let record = makeRecord(for: item, systemFields: systemFields)
+        if case .note(let note) = item, !note.imageIDs.isEmpty {
+            record[Field.images] = try note.imageIDs.map { id -> CKAsset in
+                guard let url = images.file(id) else { throw NoteImages.Failure.unavailable }
+                return CKAsset(fileURL: url)
+            }
+        }
+        return record
+    }
+
+    static func download(_ record: CKRecord, images: NoteImages) throws -> NoteSyncItem? {
+        let value = item(from: record)
+        guard case .note(let note) = value, !note.imageIDs.isEmpty else { return value }
+        let assets = record[Field.images] as? [CKAsset]
+        for (index, id) in note.imageIDs.enumerated() where images.file(id) == nil {
+            guard let assets, assets.count == note.imageIDs.count, let url = assets[index].fileURL else {
+                throw NoteImages.Failure.unavailable
+            }
+            _ = try images.save(file: url, expected: id)
+        }
+        return value
     }
 
     /// Returns nil for a record that is not one of ours, so it is ignored instead of guessed at.
@@ -79,10 +111,14 @@ enum NoteCloudRecord {
             let split = NoteEngine.splitLegacyTitle(from: content)
             (emoji, title, body) = (split.emoji, split.title, split.body)
         }
-        return .note(SpotterNote(
+        var note = SpotterNote(
             id: id, emoji: emoji, title: title, content: body, createdAt: createdAt, updatedAt: updatedAt,
             contentUpdatedAt: record[Field.contentUpdatedAt] as? Date ?? updatedAt,
-            tint: (record.encryptedValues[Field.tint] as? String).flatMap(NoteTint.init(rawValue:))))
+            tint: (record.encryptedValues[Field.tint] as? String).flatMap(NoteTint.init(rawValue:)))
+        if let manifest = record.encryptedValues[Field.imageIDs] as? String {
+            note.imageIDs = manifest.components(separatedBy: ",")
+        }
+        return .note(note)
     }
 
     /// Identifies one version of a Note or deletion. CloudKit keeps dates to the millisecond, so
@@ -93,7 +129,8 @@ enum NoteCloudRecord {
         let text: String
         switch item {
         case .note(let note):
-            text = "n|\(ms(note.createdAt))|\(ms(note.updatedAt))|\(ms(note.contentUpdatedAt))|"
+            let images = note.imageIDs.isEmpty ? "" : "images|" + note.imageIDs.joined(separator: ",") + "|"
+            text = images + "n|\(ms(note.createdAt))|\(ms(note.updatedAt))|\(ms(note.contentUpdatedAt))|"
                 + "\(note.tint?.rawValue ?? "")|\(note.emoji ?? "")|\(note.title.count)|\(note.title)|\(note.content)"
         case .tombstone(let tombstone):
             text = "d|\(ms(tombstone.deletedAt))"

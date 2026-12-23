@@ -8,7 +8,7 @@ enum NoteSwitchMotion {
         navigation: NoteNavigationDirection?
     ) -> Int {
         if let navigation { return navigation == .next ? 1 : -1 }
-        // Both positions come from the new order where possible, so a new Note at the front comes from the left.
+        // A sync can replace a default page with a note from another device.
         guard let target = newOrder.firstIndex(of: new),
             let source = newOrder.firstIndex(of: old) ?? oldOrder.firstIndex(of: old)
         else { return 1 }

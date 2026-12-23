@@ -27,6 +27,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.hexjot.ios
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: >-
+          Stud-A Stud-B Stud-C Stud-D Stud-E Stud-F Stud-G Stud-H Stud-I
+          Stud-K Stud-L Stud-M Stud-N Stud-O Stud-P Stud-Q Stud-R Stud-S
+          Stud-T Stud-U Stud-V Stud-W Stud-X Stud-Y Stud-Z
         INFOPLIST_FILE: iOS/Info.plist
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: iOS/HexjotMobile.entitlements

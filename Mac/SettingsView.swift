@@ -9,7 +9,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section {
+            Section("Shortcut") {
                 LabeledContent("Show or hide notes") {
                     ShortcutRecorder(hotKeys: hotKeys)
                 }
@@ -17,10 +17,6 @@ struct SettingsView: View {
                     Text("That shortcut is already used by another app. The previous one is kept.")
                         .foregroundStyle(.red)
                 }
-            } header: {
-                Text("Shortcut")
-            } footer: {
-                Text(newNoteHint).foregroundStyle(.secondary)
             }
 
             Section("iCloud Sync") {
@@ -58,13 +54,6 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var newNoteHint: String {
-        guard let newNote = hotKeys.open.newNoteVariant else {
-            return "This shortcut already uses Shift, so there is no separate shortcut for a new note."
-        }
-        return "\(newNote.displayString) creates a new note."
     }
 }
 

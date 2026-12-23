@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One tappable marker per Note in the store's order, newest first, as in the Mac's toolbar: a title's first Emoji, or a dot in the Note's tint.
+/// Each marker stays in its page position as the note changes.
 struct NoteMarkerStrip: View {
     let notes: [SpotterNote]
     let selectedID: UUID?
@@ -14,7 +14,6 @@ struct NoteMarkerStrip: View {
                 ScrollView(.horizontal) { markers }
                     .scrollIndicators(.hidden)
                     .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
-                    // An edit moves its Note to the front, so the order is watched as well as the selection.
                     .onChange(of: notes.map(\.id)) { reveal(with: proxy) }
                     .onChange(of: selectedID) { reveal(with: proxy) }
             }
@@ -35,7 +34,7 @@ struct NoteMarkerStrip: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(note.displayTitle)
+                .accessibilityLabel(note.label)
                 .accessibilityAddTraits(note.id == selectedID ? .isSelected : [])
                 .id(note.id)
             }
@@ -68,72 +67,45 @@ struct NoteMarker: View {
     }
 }
 
-/// The top bar's menu: the open Note's colour and deletion, the page background, and the ways into Search and Sync.
 struct NoteBarMenu: View {
+    @EnvironmentObject private var model: NotesModel
     @ObservedObject var store: NoteStore
     @ObservedObject var sync: NoteCloudSyncManager
-    let delete: (SpotterNote) -> Void
-    let showSync: () -> Void
+    let clear: (SpotterNote) -> Void
+    let showSettings: () -> Void
     let showSearch: () -> Void
+    let pickPhoto: () -> Void
+    let pickFile: () -> Void
+    let showHistory: () -> Void
 
     var body: some View {
         Menu("Note Options", systemImage: "ellipsis") {
-            if let note = store.selectedNote {
-                Picker(
-                    "Note Color", systemImage: "paintpalette",
-                    selection: Binding(get: { note.tint }, set: { store.setTint($0, for: note.id) })
-                ) {
-                    Text("No Color").tag(NoteTint?.none)
-                    ForEach(tintChoices(for: note), id: \.self) { tint in
-                        Label {
-                            Text(tint.displayName)
-                        } icon: {
-                            Image(uiImage: swatch(for: tint))
-                        }
-                        .tag(NoteTint?.some(tint))
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-            // Global, as on the Mac: every Note shares the one page style.
-            Picker(
-                "Background", systemImage: "doc.plaintext",
-                selection: Binding(get: { store.backgroundStyle }, set: { store.setBackgroundStyle($0) })
-            ) {
-                ForEach(NoteBackgroundStyle.allCases, id: \.self) { style in
-                    Text(style.title).tag(style)
-                }
-            }
-            .pickerStyle(.menu)
             Section {
+                Button("Add Photo…", systemImage: "photo", action: pickPhoto)
+                Button("Add Image from Files…", systemImage: "folder", action: pickFile)
+                Button("Find in Note", systemImage: "text.magnifyingglass", action: store.findInPage)
                 Button("Search Notes", systemImage: "magnifyingglass", action: showSearch)
-                Button(action: showSync) {
-                    Text("Sync")
-                    Text(sync.statusText)
+                Button(action: showSettings) {
+                    Text("Settings")
+                    if model.setup == .local {
+                        Text("Saved on this device")
+                    } else {
+                        Text(sync.statusText)
+                    }
                     Image(systemName: syncSymbol)
                 }
             }
             if let note = store.selectedNote {
                 Section {
-                    Button("Delete Note", systemImage: "trash", role: .destructive) { delete(note) }
+                    Button("Recently Cleared…", systemImage: "clock.arrow.circlepath", action: showHistory)
+                    Button("Clear Note…", systemImage: "eraser", role: .destructive) { clear(note) }
+                        .disabled(!note.canClear)
                 }
             }
         }
     }
 
     private var syncSymbol: String {
-        sync.needsAttention ? "exclamationmark.icloud" : "icloud"
-    }
-
-    /// A tint from the older ramp stays selectable on the Note that already carries it.
-    private func tintChoices(for note: SpotterNote) -> [NoteTint] {
-        guard let tint = note.tint, !NoteTint.selectable.contains(tint) else { return NoteTint.selectable }
-        return NoteTint.selectable + [tint]
-    }
-
-    /// Menus draw symbols as templates; an original-mode image is what keeps each swatch its own colour.
-    private func swatch(for tint: NoteTint) -> UIImage {
-        UIImage(systemName: "circle.fill")?
-            .withTintColor(NotesTheme.Colors.tintAccent(tint), renderingMode: .alwaysOriginal) ?? UIImage()
+        sync.needsAttention ? "exclamationmark.icloud" : "gearshape"
     }
 }

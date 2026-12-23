@@ -10,11 +10,6 @@ struct HotKey: Equatable {
 
     static let defaultOpen = HotKey(keyCode: kVK_ANSI_Period, modifiers: controlKey | optionKey | cmdKey, label: ".")
 
-    /// The same key with Shift added, which creates a new Note. Nil when Shift is already part of it.
-    var newNoteVariant: HotKey? {
-        modifiers & shiftKey != 0 ? nil : HotKey(keyCode: keyCode, modifiers: modifiers | shiftKey, label: label)
-    }
-
     var displayString: String {
         var text = ""
         if modifiers & controlKey != 0 { text += "⌃" }
@@ -68,12 +63,10 @@ struct HotKey: Equatable {
     }
 }
 
-/// Registers the two global shortcuts: one shows or hides the Notes window, the same with Shift
-/// creates a Note. Changing the first in Settings re-registers both at once.
+/// The global shortcut shows or hides the Notes window.
 @MainActor
 final class HotKeyCenter: ObservableObject {
     static let openKey = "shortcut.open"
-    static let newKey = "shortcut.new"
     private static let signature: OSType = 0x4A4F5452
 
     @Published private(set) var open: HotKey
@@ -81,10 +74,9 @@ final class HotKeyCenter: ObservableObject {
     @Published private(set) var registrationFailed = false
 
     var onToggle: () -> Void = {}
-    var onNewNote: () -> Void = {}
 
     private let defaults: UserDefaults
-    private var refs: [EventHotKeyRef] = []
+    private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
 
     init(defaults: UserDefaults = .standard) {
@@ -100,24 +92,23 @@ final class HotKeyCenter: ObservableObject {
             var key = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                     nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
-                  key.signature == HotKeyCenter.signature else { return OSStatus(eventNotHandledErr) }
+                  key.signature == HotKeyCenter.signature, key.id == 1 else { return OSStatus(eventNotHandledErr) }
             MainActor.assumeIsolated {
                 let center = Unmanaged<HotKeyCenter>.fromOpaque(context).takeUnretainedValue()
-                if key.id == 1 { center.onToggle() } else { center.onNewNote() }
+                center.onToggle()
             }
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
         register()
     }
 
-    /// Releases both shortcuts while the recorder listens, so pressing the current one is recorded.
     func suspend() {
-        for ref in refs { UnregisterEventHotKey(ref) }
-        refs = []
+        if let ref { UnregisterEventHotKey(ref) }
+        ref = nil
     }
 
     func resume() {
-        if refs.isEmpty { register() }
+        if ref == nil { register() }
     }
 
     /// Saves and registers `key`. A shortcut macOS refuses is not kept; the previous one comes back.
@@ -126,8 +117,6 @@ final class HotKeyCenter: ObservableObject {
         open = key
         if register() {
             defaults.set(key.dictionary, forKey: Self.openKey)
-            // The new-Note shortcut follows the one shown in Settings.
-            defaults.removeObject(forKey: Self.newKey)
         } else {
             open = previous
             register()
@@ -143,16 +132,8 @@ final class HotKeyCenter: ObservableObject {
     private func register() -> Bool {
         suspend()
         registrationFailed = false
-        let newNote = HotKey(dictionary: defaults.dictionary(forKey: Self.newKey)) ?? open.newNoteVariant
-        var succeeded = true
-        for (id, key) in [(UInt32(1), Optional(open)), (UInt32(2), newNote)] {
-            guard let key else { continue }
-            var ref: EventHotKeyRef?
-            let status = RegisterEventHotKey(UInt32(key.keyCode), UInt32(key.modifiers),
-                EventHotKeyID(signature: Self.signature, id: id), GetApplicationEventTarget(), 0, &ref)
-            if status == noErr, let ref { refs.append(ref) }
-            else if id == 1 { succeeded = false }
-        }
-        return succeeded
+        let status = RegisterEventHotKey(UInt32(open.keyCode), UInt32(open.modifiers),
+            EventHotKeyID(signature: Self.signature, id: 1), GetApplicationEventTarget(), 0, &ref)
+        return status == noErr && ref != nil
     }
 }

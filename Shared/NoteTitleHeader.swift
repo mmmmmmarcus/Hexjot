@@ -9,7 +9,6 @@ struct NoteTitleHeader: View {
     let noteID: UUID
     let emoji: String?
     let title: String
-    let titleFocusRequest: Int
     let setEmoji: (String?) -> Void
     let setTitle: (String) -> Void
     let moveToBody: () -> Void
@@ -30,10 +29,6 @@ struct NoteTitleHeader: View {
         .onHover { isHovering = $0 }
         #endif
         .animation(.easeOut(duration: 0.12), value: showsOutlines)
-        .onChange(of: titleFocusRequest) { _, _ in
-            // After the current update, so it wins over the body editor taking focus for a new Note.
-            DispatchQueue.main.async { isTitleFocused = true }
-        }
         .onChange(of: noteID) { _, _ in isPickingEmoji = false }
     }
 
@@ -72,7 +67,7 @@ struct NoteTitleHeader: View {
     }
 
     private var titleField: some View {
-        TextField("Title", text: Binding(get: { title }, set: setTitle))
+        TextField("Title", text: Binding(get: { title }, set: { setTitle($0) }))
             .textFieldStyle(.plain)
             .font(NoteTitleHeaderMetrics.titleFont)
             .lineLimit(1)
@@ -104,5 +99,20 @@ enum NoteTitleHeaderMetrics {
         #else
         .title.bold()
         #endif
+    }
+}
+
+/// A page can be reused without removing its place in the strip.
+extension View {
+    func clearNoteAlert(_ note: Binding<SpotterNote?>, store: NoteStore) -> some View {
+        alert("Clear Note?", isPresented: Binding(
+            get: { note.wrappedValue != nil },
+            set: { if !$0 { note.wrappedValue = nil } }
+        ), presenting: note.wrappedValue) { page in
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) { store.clear(page.id) }
+        } message: { page in
+            Text("The title, text and images of “\(page.label)” will be cleared on all synced devices. The emoji and color will stay. A copy will remain in local history for 60 days.")
+        }
     }
 }

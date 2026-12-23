@@ -10,6 +10,10 @@ struct NoteTextEditor: UIViewRepresentable {
     /// The store's Note order, which tells a switch which side the next Note comes from.
     var noteOrder: [UUID] = []
     var focusRequest = 0
+    var positions: NotePositions?
+    var findRequest = 0
+    var onPage: (Int) -> Void = { _ in }
+    var onPasteImage: (Data) -> Void = { _ in }
     var onNavigate: (NoteNavigationDirection) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
@@ -40,9 +44,52 @@ struct NoteTextEditor: UIViewRepresentable {
             self.parent = parent
         }
 
+        private var pendingScroll: CGFloat?
+        private var saveTask: Task<Void, Never>?
+
+        private func changedPosition() {
+            guard !isApplyingEdit, pendingScroll == nil else { return }
+            saveTask?.cancel()
+            saveTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                self?.savePosition()
+            }
+        }
+
+        @objc private func savePosition() {
+            saveTask?.cancel()
+            guard let view = textView, !isApplyingEdit, view.markedTextRange == nil else { return }
+            parent.positions?.save(parent.noteID, caret: view.selectedRange.location,
+                scroll: pendingScroll ?? (view.contentOffset.y + view.adjustedContentInset.top))
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { changedPosition() }
+
+        private func restorePosition(_ view: NoteTextView) {
+            let saved = parent.positions?.read(parent.noteID, in: view.text)
+            pendingScroll = saved?.scroll ?? 0
+            view.selectedRange = NSRange(location: saved?.caret ?? 0, length: 0)
+            view.setNeedsLayout()
+        }
+
+        private func finishRestore() {
+            guard let view = textView, let y = pendingScroll, view.bounds.height > 0, view.bounds.width > 0 else { return }
+            pendingScroll = nil
+            view.layoutManager.ensureLayout(for: view.textContainer)
+            let top = -view.adjustedContentInset.top
+            let end = view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom
+            view.setContentOffset(CGPoint(x: 0, y: max(top, min(end, top + y))), animated: false)
+        }
+
         func attach(_ textView: NoteTextView) {
             self.textView = textView
             textView.delegate = self
+            textView.isFindInteractionEnabled = true
+            textView.pageHandler = { [weak self] index in self?.parent.onPage(index) }
+            textView.pasteImage = { [weak self] data in self?.parent.onPasteImage(data) }
+            textView.restoreHandler = { [weak self] in self?.finishRestore() }
+            NotificationCenter.default.addObserver(self, selector: #selector(savePosition),
+                name: UIApplication.willResignActiveNotification, object: nil)
             textView.commandHandler = { [weak self] in self?.apply($0) ?? false }
             textView.restyleHandler = { [weak self] in self?.restyle() }
             textView.navigationHandler = { [weak self] in self?.navigate($0) }
@@ -61,6 +108,7 @@ struct NoteTextEditor: UIViewRepresentable {
             applyTint()
             applyBackground()
             restyle()
+            restorePosition(textView)
         }
 
         func update(from incoming: NoteTextEditor) {
@@ -68,6 +116,8 @@ struct NoteTextEditor: UIViewRepresentable {
             let noteChanged = parent.noteID != incoming.noteID
             let tintChanged = parent.tint != incoming.tint
             let backgroundChanged = parent.background != incoming.background
+            let findRequested = parent.findRequest != incoming.findRequest
+            if noteChanged { savePosition() }
             let previous = parent
             parent = incoming
             guard let textView else { return }
@@ -82,12 +132,14 @@ struct NoteTextEditor: UIViewRepresentable {
                     textView.unmarkText()
                     isApplyingEdit = false
                 }
+                saveTask?.cancel()
+                pendingScroll = nil
+                isApplyingEdit = true
+                defer { isApplyingEdit = false }
                 textView.text = incoming.text
+                textView.undoManager?.removeAllActions()
                 if noteChanged {
-                    textView.undoManager?.removeAllActions()
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                    textView.setContentOffset(
-                        CGPoint(x: 0, y: -textView.adjustedContentInset.top), animated: false)
+                    restorePosition(textView)
                 } else {
                     textView.selectedRange = NSRange(
                         location: min(caret, (incoming.text as NSString).length), length: 0)
@@ -102,6 +154,10 @@ struct NoteTextEditor: UIViewRepresentable {
                 pendingNavigation = nil
             }
             if focusRequested { textView.becomeFirstResponder() }
+            if findRequested {
+                textView.becomeFirstResponder()
+                textView.findInteraction?.presentFindNavigator(showingReplace: false)
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -112,6 +168,7 @@ struct NoteTextEditor: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isApplyingEdit, textView.markedTextRange == nil else { return }
             textView.typingAttributes = styler.typingAttributes(for: textView.selectedRange)
+            changedPosition()
         }
 
         func textView(
@@ -170,8 +227,10 @@ struct NoteTextEditor: UIViewRepresentable {
                 let result = NoteInputRules.applying(
                     command, to: textView.text, selection: textView.selectedRange)
             else { return false }
-            let change = NoteInputRules.difference(from: textView.text, to: result.text)
+            let change = NoteEngine.difference(from: textView.text, to: result.text)
             replace(change.range, with: change.replacement, selecting: result.selection)
+            textView.scrollRangeToVisible(result.selection)
+            changedPosition()
             return true
         }
 
@@ -283,7 +342,7 @@ struct NoteTextEditor: UIViewRepresentable {
         private func applyBackground() {
             let ink: NotePaperInk? =
                 switch parent.background {
-                case .plain: nil
+                case .plain, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
                 case .linedPaper:
                     if let tint = parent.tint {
                         NotePaperInk(
@@ -307,6 +366,9 @@ struct NoteTextEditor: UIViewRepresentable {
 
 final class NoteTextView: UITextView {
     /// Returns whether the command changed the Note.
+    var pageHandler: ((Int) -> Void)?
+    var pasteImage: ((Data) -> Void)?
+    var restoreHandler: (() -> Void)?
     var commandHandler: ((NoteTouchCommand) -> Bool)?
     var restyleHandler: (() -> Void)?
     var navigationHandler: ((NoteNavigationDirection) -> Void)?
@@ -353,7 +415,14 @@ final class NoteTextView: UITextView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        let commands = [
+        var commands = [
+            UIKeyCommand(title: "Find in Note", action: #selector(findInPage), input: "f", modifierFlags: .command),
+            UIKeyCommand(title: "Toggle Task", action: #selector(toggleTask), input: "\r", modifierFlags: .command),
+            UIKeyCommand(title: "Highlight", action: #selector(highlightText), input: "m", modifierFlags: [.command, .shift]),
+            UIKeyCommand(title: "Move List Item Up", action: #selector(moveUpItem),
+                         input: UIKeyCommand.inputUpArrow, modifierFlags: [.command, .control]),
+            UIKeyCommand(title: "Move List Item Down", action: #selector(moveDownItem),
+                         input: UIKeyCommand.inputDownArrow, modifierFlags: [.command, .control]),
             UIKeyCommand(title: "Bold", action: #selector(formatBold), input: "b", modifierFlags: .command),
             UIKeyCommand(
                 title: "Italic", action: #selector(formatItalic), input: "i", modifierFlags: .command),
@@ -364,12 +433,17 @@ final class NoteTextView: UITextView {
             UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(indent)),
             UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(outdent)),
         ]
+        for page in 1...6 {
+            commands.append(UIKeyCommand(title: "Page \(page)", action: #selector(openPage(_:)),
+                                         input: String(page), modifierFlags: .command))
+        }
         for command in commands { command.wantsPriorityOverSystemBehavior = true }
         return commands
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        restoreHandler?()
         layoutPaper()
     }
 
@@ -426,6 +500,26 @@ final class NoteTextView: UITextView {
         guard let layout = layoutManager as? NoteLayoutManager else { return }
         layout.accent = tintColor
         layout.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: textStorage.length))
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if UIPasteboard.general.hasImages, let data = UIPasteboard.general.image?.pngData() {
+            pasteImage?(data)
+        } else { super.paste(sender) }
+    }
+
+    @objc private func findInPage() { findInteraction?.presentFindNavigator(showingReplace: false) }
+    @objc private func toggleTask() { _ = commandHandler?(.toggleTask) }
+    @objc private func highlightText() { _ = commandHandler?(.inline(.highlight)) }
+    @objc private func moveUpItem() { _ = commandHandler?(.move(-1)) }
+    @objc private func moveDownItem() { _ = commandHandler?(.move(1)) }
+    @objc private func openPage(_ command: UIKeyCommand) {
+        if let input = command.input, let page = Int(input) { pageHandler?(page - 1) }
     }
 
     @objc private func formatBold() {

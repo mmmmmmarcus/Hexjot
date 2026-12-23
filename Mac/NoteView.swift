@@ -4,6 +4,14 @@ import SwiftUI
 struct NoteView: View {
     @ObservedObject var store: NoteStore
     let close: () -> Void
+    @AppStorage("note.auto-height") private var automaticHeight = true
+    @AppStorage("note.auto-highlight") private var autoHighlight = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var hovering = false
+    @State private var showingAppearance = false
+    @State private var pickingImage = false
+    @State private var showingHistory = false
+    @State private var noteToClear: SpotterNote?
     @State private var navigationDirection: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -13,28 +21,63 @@ struct NoteView: View {
             editorContent
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onDisappear { store.deleteEmptyNotes() }
+        .clearNoteAlert($noteToClear, store: store)
+        .pageExtras(store: store, pickingImage: $pickingImage, showingHistory: $showingHistory)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let id = store.selectedID else { return false }
+            let files = urls.filter(\.isFileURL)
+            for url in files { store.attach(to: id) { try $0.save(file: url) } }
+            return !files.isEmpty
+        }
         .background(noteSurface)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
     }
 
-    /// Everything the window is made of below the text: the frost, the scrim over it and the note's
-    /// tint film. Window Transparency fades the scrim and nothing else — the frost stays at full
-    /// strength so the window always reads as glass rather than as a hole cut in the screen, and the
-    /// tint keeps its color so the most see-through notes are not the least identifiable. Text and
-    /// controls above stay at full strength too.
-    private var noteSurface: some View {
-        ZStack {
-            VisualEffectView(material: .hudWindow, blending: .behindWindow)
-            surfaceFill.opacity(1 - store.windowTransparency)
-            tintWash
-        }
+    private var highlighted: Bool { autoHighlight && hovering }
+
+    private var needsTextShadow: Bool {
+        !reduceTransparency && !highlighted && (store.backgroundStyle == .transparent ||
+            (store.backgroundStyle == .plain && store.windowTransparency > 0.65))
     }
 
-    /// Untinted Lined Paper replaces the scrim with the page itself; a tinted Note keeps its tint surface.
-    private var surfaceFill: Color {
-        store.backgroundStyle == .linedPaper && store.selectedNote?.tint == nil
-            ? Theme.Colors.notePaperBackground : Theme.Colors.panelScrim
+    private var noteSurface: some View {
+        let style = store.backgroundStyle
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+        return ZStack {
+            if style.isPaper {
+                Theme.Colors.notePaperBackground
+                tintWash
+                NotebookTexture(style: style)
+                    .opacity(highlighted ? 0.55 : 1)
+            } else if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+                if style == .plain { tintWash }
+            } else {
+                // Sample the desktop behind the non-opaque NSWindow. Only the
+                // surface fades, so the text and editing controls stay sharp.
+                // A fully clear NSWindow otherwise passes clicks in blank areas
+                // through to the app behind it. Keep one alpha step for hit testing.
+                if style == .transparent { Color.primary.opacity(1.0 / 255) }
+                if style == .plain || highlighted {
+                    ZStack {
+                        VisualEffectView(material: .hudWindow, blending: .behindWindow)
+                        Color.clear.glassEffect(.regular, in: shape)
+                        if highlighted { Color(nsColor: .windowBackgroundColor).opacity(0.68) }
+                        if style == .plain { tintWash }
+                    }
+                    .opacity(highlighted ? 1 : 1 - store.windowTransparency)
+                }
+            }
+        }
+        .overlay {
+            if highlighted && style.isPaper {
+                shape.strokeBorder(.primary.opacity(0.2), lineWidth: 2)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: highlighted)
+        .allowsHitTesting(false)
     }
 
     /// The title follows the text past the margin line on a ruled page.
@@ -55,32 +98,27 @@ struct NoteView: View {
             if let note = store.selectedNote {
                 NoteTitleHeader(
                     noteID: note.id, emoji: note.emoji, title: note.title,
-                    titleFocusRequest: store.titleFocusRequest,
                     setEmoji: { store.setEmoji($0, for: note.id) },
                     setTitle: { store.setTitle($0, for: note.id) },
                     moveToBody: store.requestEditorFocus)
                 // The tile lines up with the body text; the hover margin sits outside it.
                 .padding(.horizontal, titleLeadingInset - NoteTitleHeaderMetrics.hoverMargin)
                 .padding(.top, Theme.Spacing.xs)
+                .shadow(color: needsTextShadow ? Theme.Colors.textHalo : .clear, radius: 1.5)
+                PageImages(store: store, note: note).padding(.horizontal, titleLeadingInset)
                 NoteMarkdownEditor(
-                    text: selectedContent,
+                    text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
                     noteID: note.id,
                     tint: note.tint,
-                    background: store.backgroundStyle,
+                    background: store.backgroundStyle, showsTextShadow: needsTextShadow,
                     focusRequest: store.editorFocusRequest,
                     reduceMotion: reduceMotion,
                     navigationDirection: navigationDirection,
+                    positions: store.positions, findRequest: store.findRequest, automaticHeight: automaticHeight,
+                    onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
+                    onPasteFile: { url in store.attach(to: note.id) { try $0.save(file: url) } },
                     onNavigate: navigate)
                 .frame(maxHeight: .infinity)
-            } else {
-                ContentUnavailableView {
-                    Label("No Notes", systemImage: "note.text")
-                } description: {
-                    Text("Create a note to start writing.")
-                } actions: {
-                    Button("New Note") { createNote() }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -99,37 +137,24 @@ struct NoteView: View {
 
                 Spacer(minLength: 0)
 
-                NoteGlassButton(systemImage: "plus", help: "New Note", action: createNote)
-                    .keyboardShortcut("n", modifiers: .command)
+                NoteGlassButton(systemImage: "paintpalette", help: String(localized: "Appearance")) {
+                    showingAppearance.toggle()
+                }
 
                 NoteOptionsMenu(
-                    tint: store.selectedNote?.tint, transparency: store.windowTransparency,
-                    background: store.backgroundStyle, hasNote: store.selectedNote != nil,
-                    select: setTint, setTransparency: store.setWindowTransparency,
-                    setBackground: store.setBackgroundStyle, delete: deleteNote)
+                    canClear: store.selectedNote?.canClear ?? false, find: store.findInPage,
+                    attach: { pickingImage = true }, history: { showingHistory = true },
+                    clear: { noteToClear = store.selectedNote })
             }
             .padding(.horizontal, Theme.Spacing.xl)
         }
         .frame(
             maxWidth: .infinity, minHeight: Theme.Size.noteToolbarHeight,
             maxHeight: Theme.Size.noteToolbarHeight)
-    }
-
-    private var selectedContent: Binding<String> {
-        Binding(
-            get: { store.selectedNote?.content ?? "" },
-            set: { store.updateSelectedContent($0) })
-    }
-
-    private func createNote() {
-        navigationDirection = -1
-        store.createNote()
-        store.requestTitleFocus()
-    }
-
-    private func setTint(_ tint: NoteTint?) {
-        guard let id = store.selectedID else { return }
-        store.setTint(tint, for: id)
+        // Anchor to the whole toolbar so either side leaves the writing visible.
+        .popover(isPresented: $showingAppearance, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+            NoteAppearancePanel(store: store)
+        }
     }
 
     private func select(_ note: SpotterNote) {
@@ -143,13 +168,6 @@ struct NoteView: View {
     private func navigate(_ direction: NoteNavigationDirection) {
         navigationDirection = direction == .next ? 1 : -1
         _ = store.selectAdjacent(direction)
-    }
-
-    private func deleteNote() {
-        guard let note = store.selectedNote else { return }
-        navigationDirection = 1
-        store.delete(note)
-        store.requestEditorFocus()
     }
 }
 

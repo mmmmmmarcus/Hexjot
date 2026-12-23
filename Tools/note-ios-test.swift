@@ -160,8 +160,14 @@ struct NoteIOSTests {
             command(.indent(.outdent), "# T\n  - a", range(9)))
         check("indent leaves prose alone", nil, command(.indent(.indent), "# T\nplain", range(6)))
 
+        check("hardware toggle at line end", "- [x] abc",
+              NoteInputRules.applying(.toggleTask, to: "- [ ] abc", selection: range(9))?.text)
+        check("accessory moves a task", "- b\n- [ ] a",
+              NoteInputRules.applying(.move(1), to: "- [ ] a\n- b", selection: range(6))?.text)
+        check("accessory highlights selected text", "==hi==",
+              NoteInputRules.applying(.inline(.highlight), to: "hi", selection: range(0, 2))?.text)
         func difference(_ old: String, _ new: String) -> NoteEditResult {
-            let change = NoteInputRules.difference(from: old, to: new)
+            let change = NoteEngine.difference(from: old, to: new)
             return NoteEditResult(text: change.replacement, selection: change.range)
         }
         check("an insertion is its own smallest edit", NoteEditResult(text: "- ", selection: range(4)), difference("# T\nmilk", "# T\n- milk"))
@@ -170,7 +176,7 @@ struct NoteIOSTests {
         check("a repeated character is not replaced twice", NoteEditResult(text: "a", selection: range(2)), difference("aa", "aaa"))
         check("an emoji is replaced whole, never half", NoteEditResult(text: "😁", selection: range(1, 2)), difference("a😀b", "a😁b"))
         for (old, new) in [("# T\n- [ ] a\nb", "# T\na\nb"), ("# 周会 📝", "# 周会 ✅ 📝"), ("", "# "), ("# x", "")] {
-            let change = NoteInputRules.difference(from: old, to: new)
+            let change = NoteEngine.difference(from: old, to: new)
             check("applying the edit to \(old.debugDescription) gives \(new.debugDescription)", new,
                 (old as NSString).replacingCharacters(in: change.range, with: change.replacement))
         }

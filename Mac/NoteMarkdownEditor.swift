@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// The one fixed cell every list marker occupies. A todo, a bullet and an ordered number have three
@@ -47,9 +48,15 @@ struct NoteMarkdownEditor: NSViewRepresentable {
     let noteID: UUID
     let tint: NoteTint?
     var background: NoteBackgroundStyle = .plain
+    var showsTextShadow = false
     var focusRequest = 0
     var reduceMotion = false
     var navigationDirection: CGFloat = 1
+    var positions: NotePositions?
+    var findRequest = 0
+    var automaticHeight = false
+    var onPasteImage: ((Data) -> Void)?
+    var onPasteFile: ((URL) -> Void)?
     let onNavigate: (NoteNavigationDirection) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -100,9 +107,14 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         textView.navigationHandler = { [weak coordinator] direction in
             coordinator?.navigate(direction)
         }
+        textView.listMoveHandler = { [weak coordinator] start, step, target in
+            coordinator?.moveList(at: start, by: step, to: target)
+        }
+        textView.toggleTaskHandler = { [weak coordinator] in coordinator?.toggleTask() ?? false }
+        textView.pasteImage = { [weak coordinator] data in coordinator?.parent.onPasteImage?(data) }
+        textView.pasteFile = { [weak coordinator] url in coordinator?.parent.onPasteFile?(url) }
         textView.delegate = coordinator
         textView.string = text
-        textView.setSelectedRange(NSRange(location: min(2, text.utf16.count), length: 0))
         textView.drawsBackground = false
         textView.textColor = .labelColor
         textView.font = .preferredFont(forTextStyle: .body)
@@ -133,6 +145,8 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         coordinator.applyTint()
         coordinator.applyBackground()
         coordinator.highlight()
+        coordinator.observePosition(scrollView)
+        coordinator.restorePosition()
 
         DispatchQueue.main.async {
             textView.window?.makeFirstResponder(textView)
@@ -159,6 +173,73 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         private var isHighlighting = false
         private var taskMarkers: [(range: NSRange, state: NSRange, isDone: Bool)] = []
         private var fadeGeneration = 0
+        private var pendingScroll: CGFloat?
+        private var saveWork: DispatchWorkItem?
+        private var sizeWork: DispatchWorkItem?
+        private var applyingDocument = false
+
+        func observePosition(_ scroll: NSScrollView) {
+            scroll.contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(scheduleSave),
+                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+            for name in [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification,
+                         NSWindow.willCloseNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(savePosition), name: name, object: nil)
+            }
+        }
+
+        @objc private func scheduleSave() {
+            guard !applyingDocument, pendingScroll == nil, parent.positions != nil else { return }
+            saveWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.savePosition() }
+            saveWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+
+        @objc func savePosition() {
+            saveWork?.cancel()
+            guard let view = textView, !applyingDocument, !view.hasMarkedText() else { return }
+            parent.positions?.save(parent.noteID, caret: view.selectedRange().location,
+                scroll: pendingScroll ?? view.enclosingScrollView?.contentView.bounds.minY ?? 0)
+        }
+
+        func restorePosition() {
+            guard let view = textView else { return }
+            let point = parent.positions?.read(parent.noteID, in: view.string)
+            let caret = point?.caret ?? 0
+            view.setSelectedRange(NSRange(location: caret == 0 && view.string.hasPrefix("# ") ? 2 : caret, length: 0))
+            pendingScroll = point?.scroll ?? 0
+            let id = parent.noteID
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.parent.noteID == id else { return }
+                self.refreshScroller()
+            }
+        }
+
+        private func fitHeight(_ contentHeight: CGFloat, in scroll: NSScrollView) {
+            sizeWork?.cancel()
+            guard parent.automaticHeight, let window = scroll.window, scroll.contentView.bounds.height > 0,
+                  !window.inLiveResize, window.isVisible else { return }
+            let work = DispatchWorkItem { [weak self, weak window, weak scroll] in
+                guard let self, self.parent.automaticHeight, let window, let scroll,
+                      !window.inLiveResize, !window.styleMask.contains(.fullScreen),
+                      self.textView?.hasMarkedText() == false, let screen = window.screen else { return }
+                let frame = Self.fittedFrame(window.frame, screen: screen.visibleFrame,
+                    minimum: window.minSize.height, chrome: window.frame.height - scroll.contentView.bounds.height,
+                    content: contentHeight)
+                if abs(frame.height - window.frame.height) > 1 { window.setFrame(frame, display: true) }
+            }
+            sizeWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: work)
+        }
+
+        static func fittedFrame(_ current: NSRect, screen: NSRect, minimum: CGFloat,
+                                chrome: CGFloat, content: CGFloat) -> NSRect {
+            let top = min(current.maxY, screen.maxY)
+            let limit = min(screen.height * 0.85, top - screen.minY)
+            let height = max(minimum, chrome + 54, min(limit, ceil(chrome + content)))
+            return NSRect(x: current.minX, y: max(screen.minY, top - height), width: current.width, height: height)
+        }
 
         /// The plain slate every pass starts from, and the attributes typing inherits.
         static let baseAttributes: [NSAttributedString.Key: Any] = [
@@ -173,13 +254,23 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         func update(from incoming: NoteMarkdownEditor) {
             let focusRequested = parent.focusRequest != incoming.focusRequest
             let noteChanged = parent.noteID != incoming.noteID
+            let findRequested = parent.findRequest != incoming.findRequest
+            if noteChanged { savePosition() }
             let tintChanged = parent.tint != incoming.tint
-            let backgroundChanged = parent.background != incoming.background
+            let backgroundChanged = parent.background != incoming.background || parent.showsTextShadow != incoming.showsTextShadow
             parent = incoming
             guard let textView else { return }
             if tintChanged { applyTint() }
             if tintChanged || backgroundChanged { applyBackground() }
-            if focusRequested {
+            if findRequested {
+                DispatchQueue.main.async { [weak textView] in
+                    textView?.window?.makeFirstResponder(textView)
+                    let item = NSMenuItem()
+                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                    textView?.performTextFinderAction(item)
+                }
+            }
+            if focusRequested && !findRequested {
                 DispatchQueue.main.async { [weak textView] in
                     guard let textView else { return }
                     textView.window?.makeFirstResponder(textView)
@@ -188,12 +279,21 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             // Marked-text updates need not publish textDidChange; the binding is stale until commit.
             guard noteChanged || !textView.hasMarkedText() else { return }
             if noteChanged || textView.string != incoming.text {
+                applyingDocument = true
+                defer { applyingDocument = false }
+                saveWork?.cancel()
+                pendingScroll = nil
                 // Only switching documents may abandon the input method's live composition.
                 if textView.hasMarkedText() { textView.inputContext?.discardMarkedText() }
                 let selection = textView.selectedRange()
+                textView.breakUndoCoalescing()
+                textView.undoManager?.removeAllActions(withTarget: textView)
                 textView.string = incoming.text
-                textView.setSelectedRange(
-                    NSRange(location: min(selection.location, (incoming.text as NSString).length), length: 0))
+                if noteChanged {
+                    restorePosition()
+                } else {
+                    textView.setSelectedRange(NSRange(location: min(selection.location, incoming.text.utf16.count), length: 0))
+                }
                 highlight()
             }
             refreshScroller()
@@ -245,7 +345,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             guard let textView = textView as? NoteTextView else { return }
             let ink: NotePaperInk? =
                 switch parent.background {
-                case .plain: nil
+                case .plain, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
                 case .linedPaper:
                     if let tint = parent.tint {
                         NotePaperInk(
@@ -257,12 +357,18 @@ struct NoteMarkdownEditor: NSViewRepresentable {
                             margin: NSColor(Theme.Colors.notePaperMargin))
                     }
                 }
+            if let manager = textView.layoutManager as? NoteLayoutManager,
+               manager.showsTextShadow != parent.showsTextShadow {
+                manager.showsTextShadow = parent.showsTextShadow
+                textView.needsDisplay = true
+            }
             textView.setPaperInk(ink)
             refreshScroller()
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView, !isHighlighting else { return }
+            guard let textView, !isHighlighting, !applyingDocument else { return }
+            scheduleSave()
             refreshArithmeticAnswer()
             // AppKit may omit this notification while marked text changes; update(from:) protects that draft.
             parent.text = textView.string
@@ -277,7 +383,8 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard !isHighlighting else { return }
+            guard !isHighlighting, !applyingDocument else { return }
+            scheduleSave()
             scheduleHighlight()
         }
 
@@ -484,6 +591,20 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             return true
         }
 
+        func toggleTask() -> Bool {
+            guard let view = textView, !view.hasMarkedText(),
+                  let result = NoteEngine.togglingTask(in: view.string, selection: view.selectedRange()) else { return false }
+            apply(result, to: view)
+            return true
+        }
+
+        func moveList(at start: Int, by step: Int, to target: Int?) {
+            guard let view = textView, !view.hasMarkedText(),
+                  let result = NoteEngine.movingListItem(in: view.string, at: start, by: step, to: target) else { return }
+            apply(result, to: view)
+            view.scrollRangeToVisible(result.selection)
+        }
+
         func apply(_ command: NoteMarkdownCommand) {
             guard let textView else { return }
             let result = NoteEngine.applying(
@@ -499,14 +620,13 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         }
 
         private func apply(_ result: NoteEditResult, to textView: NSTextView) {
-            // Every one of these replaces the whole document; doing that under a live composition
-            // leaves the input method holding a marked range into text that no longer exists.
             guard !textView.hasMarkedText() else { return }
-            let wholeDocument = NSRange(location: 0, length: (textView.string as NSString).length)
-            guard textView.shouldChangeText(in: wholeDocument, replacementString: result.text) else {
-                return
-            }
-            textView.textStorage?.replaceCharacters(in: wholeDocument, with: result.text)
+            let change = NoteEngine.difference(from: textView.string, to: result.text)
+            textView.breakUndoCoalescing()
+            isApplyingInputRule = true
+            defer { isApplyingInputRule = false }
+            guard textView.shouldChangeText(in: change.range, replacementString: change.replacement) else { return }
+            textView.textStorage?.replaceCharacters(in: change.range, with: change.replacement)
             textView.didChangeText()
             textView.setSelectedRange(result.selection)
             textView.window?.makeFirstResponder(textView)
@@ -540,6 +660,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             layout.decorations = []
             layout.checkboxes = []
             layout.bullets = []
+            (textView as? NoteTextView)?.listMarkers = []
             taskMarkers = []
             concealedSuffixes = []
 
@@ -565,6 +686,12 @@ struct NoteMarkdownEditor: NSViewRepresentable {
 
             applyBlocks(spans, storage: storage, layout: layout)
 
+            apply(NoteEngine.highlightPattern, to: textView.string) { match in
+                let range = match.range(at: 1)
+                guard range.location != NSNotFound else { return }
+                storage.addAttribute(.backgroundColor, value: NSColor.systemYellow.withAlphaComponent(0.36), range: range)
+                self.concealSyntax(around: range, in: match.range, storage: storage)
+            }
             apply(Self.bold, to: textView.string) { match in
                 guard let range = self.firstCapture(in: match) else { return }
                 storage.addAttribute(
@@ -644,6 +771,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             }
             apply(Self.listLine, to: textView.string) { match in
                 guard match.numberOfRanges > 1 else { return }
+                (textView as? NoteTextView)?.listMarkers.append(match.range(at: 2))
                 let indentation = match.range(at: 1)
                 let indentWidth = NoteListMarker.indentationWidth(source.substring(with: indentation))
                 for index in indentation.location..<NSMaxRange(indentation)
@@ -804,6 +932,16 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             for span in spans {
                 switch span.kind {
                 case .codeBlock:
+                    CodeInk.enumerate(storage.string, in: span.range) { token, range in
+                        let color: NSColor = switch token {
+                        case .comment: .systemGreen
+                        case .string: .systemRed
+                        case .keyword: .systemPurple
+                        case .number: .systemBlue
+                        case .type: .systemTeal
+                        }
+                        storage.addAttribute(.foregroundColor, value: color, range: range)
+                    }
                     storage.addAttribute(.font, value: monospaced, range: span.range)
                     storage.addAttribute(
                         .paragraphStyle, value: Self.indented(by: Theme.Spacing.lg),
@@ -849,8 +987,9 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             isRefreshingScroller = true
             defer { isRefreshingScroller = false }
             layout.ensureLayout(for: container)
-            let contentHeight = layout.usedRect(for: container).height
+            let contentHeight = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
                 + textView.textContainerInset.height * 2
+            fitHeight(contentHeight, in: scrollView)
             let needsScroller = contentHeight > scrollView.contentView.bounds.height + 0.5
             // A ruled page must cover the whole viewport even when the text is shorter than it.
             let minimumHeight = (textView as? NoteTextView)?.isRuled == true
@@ -862,7 +1001,13 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             if scrollView.hasVerticalScroller != needsScroller {
                 scrollView.hasVerticalScroller = needsScroller
             }
-            if !needsScroller {
+            if let offset = pendingScroll, scrollView.contentView.bounds.height > 0, scrollView.bounds.width > 0 {
+                pendingScroll = nil
+                textView.sizeToFit()
+                let y = min(offset, max(0, textView.bounds.height - scrollView.contentView.bounds.height))
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            } else if !needsScroller {
                 scrollView.contentView.scroll(to: .zero)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
@@ -977,6 +1122,19 @@ private final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate 
     var checkboxes: [Checkbox] = []
     /// Space after every line fragment; nonzero only on a ruled page, and never an attribute in the storage.
     var paperLineSpacing: CGFloat = 0
+    var showsTextShadow = false
+
+    // Draw the halo without mutating text storage, selections or copied text.
+    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
+        guard showsTextShadow, let context = NSGraphicsContext.current?.cgContext else {
+            super.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            return
+        }
+        context.saveGState()
+        context.setShadow(offset: .zero, blur: 2, color: NSColor(Theme.Colors.textHalo).cgColor)
+        super.drawGlyphs(forGlyphRange: glyphs, at: origin)
+        context.restoreGState()
+    }
 
     override init() {
         super.init()
@@ -1305,6 +1463,10 @@ private final class NoteTextView: NSTextView {
     var blockFormatHandler: ((NoteBlockFormat) -> Void)?
     var navigationHandler: ((NoteNavigationDirection) -> Void)?
     /// Reports the character index clicked and whether a todo box was toggled there.
+    var pasteImage: ((Data) -> Void)?
+    var pasteFile: ((URL) -> Void)?
+    var listMoveHandler: ((Int, Int, Int?) -> Void)?
+    var toggleTaskHandler: (() -> Bool)?
     var checkboxClickHandler: ((Int) -> Bool)?
     /// Returns whether the line took the indent, so a plain tab can still be typed elsewhere.
     var indentHandler: ((NoteIndentDirection) -> Bool)?
@@ -1317,6 +1479,20 @@ private final class NoteTextView: NSTextView {
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, self.window === window else { return }
             window.makeFirstResponder(self)
+        }
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = NSPasteboard.general
+        if board.types?.contains(.fileURL) == true, let pasteFile,
+           let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !files.isEmpty, files.allSatisfy({ UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }) {
+            files.forEach(pasteFile)
+        } else if board.types?.contains(.string) != true, let pasteImage,
+           let data = board.data(forType: .png) ?? board.data(forType: .tiff) {
+            pasteImage(data)
+        } else {
+            super.paste(sender)
         }
     }
 
@@ -1344,9 +1520,61 @@ private final class NoteTextView: NSTextView {
         super.insertBacktab(sender)
     }
 
+    // Only the marker cell initiates a drag. The rest of the row retains
+    // NSTextView's native selection and drag behaviour.
+    var listMarkers: [NSRange] = []
+    private var pressedMarker: (range: NSRange, point: NSPoint)?
+    private var draggingMarker = false
+    private let destinationLine = NSView()
+
     override func mouseDown(with event: NSEvent) {
-        if let index = characterIndex(for: event), checkboxClickHandler?(index) == true { return }
+        pressedMarker = nil
+        draggingMarker = false
+        destinationLine.removeFromSuperview()
+        if event.clickCount == 1, !hasMarkedText(), !event.modifierFlags.contains(.shift),
+           let index = characterIndex(for: event),
+           let marker = listMarkers.first(where: { NSLocationInRange(index, $0) }),
+           let layoutManager, let textContainer {
+            let glyphs = layoutManager.glyphRange(forCharacterRange: marker, actualCharacterRange: nil)
+            let cell = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+                .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+            if cell.contains(convert(event.locationInWindow, from: nil)) {
+                pressedMarker = (marker, event.locationInWindow)
+                window?.makeFirstResponder(self)
+                return
+            }
+        }
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressedMarker else { return super.mouseDragged(with: event) }
+        guard draggingMarker || abs(event.locationInWindow.y - pressedMarker.point.y) > 3 else { return }
+        draggingMarker = true
+        autoscroll(with: event)
+        guard let target = characterIndex(for: event), let layoutManager, let textContainer else { return }
+        let line = (string as NSString).lineRange(for: NSRange(location: target, length: 0))
+        let glyphs = layoutManager.glyphRange(forCharacterRange: line, actualCharacterRange: nil)
+        let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+        let y = textContainerOrigin.y + (line.location > pressedMarker.range.location ? rect.maxY : rect.minY)
+        destinationLine.wantsLayer = true
+        destinationLine.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        destinationLine.frame = NSRect(x: textContainerOrigin.x, y: y - 1, width: textContainer.size.width, height: 2)
+        if destinationLine.superview == nil { addSubview(destinationLine) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let pressedMarker else { return super.mouseUp(with: event) }
+        self.pressedMarker = nil
+        destinationLine.removeFromSuperview()
+        guard listMarkers.contains(pressedMarker.range), !hasMarkedText() else { return }
+        if draggingMarker {
+            if let target = characterIndex(for: event) {
+                listMoveHandler?(pressedMarker.range.location, 0, target)
+            }
+        } else if checkboxClickHandler?(pressedMarker.range.location) != true {
+            setSelectedRange(NSRange(location: NSMaxRange(pressedMarker.range), length: 0))
+        }
     }
 
     private func characterIndex(for event: NSEvent) -> Int? {
@@ -1355,11 +1583,22 @@ private final class NoteTextView: NSTextView {
         point.x -= textContainerOrigin.x
         point.y -= textContainerOrigin.y
         let glyph = layoutManager.glyphIndex(for: point, in: textContainer)
+        guard glyph < layoutManager.numberOfGlyphs else { return nil }
         return layoutManager.characterIndexForGlyph(at: glyph)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard selectedRange().length > 0 else { return super.menu(for: event) }
+        if selectedRange().length == 0 {
+            let menu = super.menu(for: event) ?? NSMenu()
+            if let index = characterIndex(for: event),
+               NoteEngine.movingListItem(in: string, at: index, by: 1) != nil ||
+               NoteEngine.movingListItem(in: string, at: index, by: -1) != nil {
+                setSelectedRange(NSRange(location: index, length: 0))
+                menu.insertItem(contextMenuItem("Move List Item Up", action: #selector(moveItemUp)), at: 0)
+                menu.insertItem(contextMenuItem("Move List Item Down", action: #selector(moveItemDown)), at: 1)
+            }
+            return menu
+        }
 
         let menu = NSMenu()
         menu.addItem(contextMenuItem("Copy", action: #selector(copy(_:)), keyEquivalent: "c"))
@@ -1367,6 +1606,7 @@ private final class NoteTextView: NSTextView {
         menu.addItem(.separator())
 
         menu.addItem(.sectionHeader(title: "Format"))
+        menu.addItem(contextMenuItem("Highlight", action: #selector(markText)))
         menu.addItem(contextMenuItem("Text", action: #selector(formatText(_:))))
         menu.addItem(contextMenuItem("Heading 1", action: #selector(formatHeading1(_:))))
         menu.addItem(contextMenuItem("Heading 2", action: #selector(formatHeading2(_:))))
@@ -1422,8 +1662,29 @@ private final class NoteTextView: NSTextView {
         markdownCommandHandler?(.italic)
     }
 
+    @objc private func markText() { markdownCommandHandler?(.highlight) }
+    @objc private func moveItemUp() { listMoveHandler?(selectedRange().location, -1, nil) }
+    @objc private func moveItemDown() { listMoveHandler?(selectedRange().location, 1, nil) }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = modifiers.intersection([.command, .control, .option, .shift])
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "v",
+           NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil {
+            paste(nil)
+            return true
+        }
+        if flags == [.command, .control], event.keyCode == 126 || event.keyCode == 125 {
+            listMoveHandler?(selectedRange().location, event.keyCode == 126 ? -1 : 1, nil)
+            return true
+        }
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "m" {
+            markText()
+            return true
+        }
+        if flags == .command, event.keyCode == 36 || event.keyCode == 76 {
+            return toggleTaskHandler?() == true
+        }
         guard modifiers == .command,
             let key = event.charactersIgnoringModifiers?.lowercased()
         else { return super.performKeyEquivalent(with: event) }

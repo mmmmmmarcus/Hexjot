@@ -29,10 +29,10 @@ enum Theme {
         static let noteEmojiMarker: CGFloat = 32
         static let noteDot: CGFloat = 5
         static let noteDotSelected: CGFloat = 8
-        static let noteToolbarTitleInset: CGFloat = 80
+        static let noteToolbarTitleInset: CGFloat = 70
     }
     enum Colors {
-        static let panelScrim = adaptive(dark: .black.opacity(0.40), light: .white.opacity(0.55))
+        static let textHalo = adaptive(dark: .black.opacity(0.9), light: .white.opacity(0.95))
         static let separator = adaptive(dark: .white.opacity(0.10), light: .black.opacity(0.12))
         static let controlSurface = adaptive(dark: .white.opacity(0.10), light: .black.opacity(0.08))
         static let border = adaptive(dark: .white.opacity(0.20), light: .black.opacity(0.18))
@@ -72,6 +72,8 @@ enum Theme {
             case .purple: Color(red: 0.70, green: 0.55, blue: 1.00)
             case .pink: Color(red: 1.00, green: 0.51, blue: 0.72)
             case .graphite: Color(red: 0.62, green: 0.65, blue: 0.70)
+            case .custom(let r, let g, let b):
+                Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
             }
         }
 
@@ -86,6 +88,8 @@ enum Theme {
             case .purple: Color(red: 0.47, green: 0.31, blue: 0.85)
             case .pink: Color(red: 0.83, green: 0.26, blue: 0.50)
             case .graphite: Color(red: 0.36, green: 0.39, blue: 0.44)
+            case .custom(let r, let g, let b):
+                Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
             }
         }
 

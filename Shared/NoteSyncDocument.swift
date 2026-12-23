@@ -87,6 +87,9 @@ enum NoteSyncMerge {
         case (.note(let left), .note(let right)):
             if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt ? lhs : rhs }
             if left.content != right.content { return left.content > right.content ? lhs : rhs }
+            if left.imageIDs != right.imageIDs {
+                return left.imageIDs.lexicographicallyPrecedes(right.imageIDs) ? rhs : lhs
+            }
             if left.title != right.title { return left.title > right.title ? lhs : rhs }
             if left.emoji != right.emoji { return (left.emoji ?? "") > (right.emoji ?? "") ? lhs : rhs }
             // Two devices can hold the same text at the same instant under different tints; without

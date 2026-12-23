@@ -4,6 +4,9 @@ import UIKit
 /// The iOS app's single owner, as `Workspace` is on the Mac: it holds the shared Note store and iCloud sync manager and drives them through the app's lifecycle.
 @MainActor
 final class NotesModel: ObservableObject {
+    enum Setup: String { case onboarding, local, cloud }
+    private static let setupKey = "onboarding.setup"
+    @Published private(set) var setup: Setup
     let store: NoteStore
     let sync: NoteCloudSyncManager
 
@@ -16,15 +19,26 @@ final class NotesModel: ObservableObject {
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     init() {
-        store = NoteStore()
+        let store = NoteStore()
+        self.store = store
+        // Remember unfinished onboarding even after the store creates its archive.
+        setup = UserDefaults.standard.string(forKey: Self.setupKey).flatMap(Setup.init)
+            ?? (store.isNewArchive ? .onboarding : .cloud)
         sync = NoteCloudSyncManager(store: store, device: Self.device)
-        sweepEmptyNotes(keeping: nil)
+        UserDefaults.standard.set(setup.rawValue, forKey: Self.setupKey)
+    }
+
+    func finishSetup(syncEnabled: Bool) {
+        setup = syncEnabled ? .cloud : .local
+        UserDefaults.standard.set(setup.rawValue, forKey: Self.setupKey)
+        if syncEnabled { activate() }
     }
 
     /// Starts sync once and fetches whatever changed while the app was in the background.
     func activate() {
         activation += 1
         endBackgroundTask()
+        guard setup == .cloud else { return }
         sync.start()
         Task { await sync.syncNow() }
     }
@@ -41,25 +55,6 @@ final class NotesModel: ObservableObject {
             await store.flush()
             await sync.sendPendingChanges(timeout: .seconds(20))
             finishSuspending(suspended)
-        }
-    }
-
-    /// The store selects what it creates, which is what puts a new Note on screen.
-    func createNote() {
-        store.createNote()
-        store.requestTitleFocus()
-    }
-
-    /// The store edits its selected Note, so the Note on screen is selected before its text is written.
-    func update(_ content: String, for id: UUID) {
-        if store.selectedID != id { store.selectedID = id }
-        store.updateSelectedContent(content)
-    }
-
-    /// Whitespace-only Notes are removed as normal deletions once nothing is showing them, as closing the Notes window does on the Mac.
-    func sweepEmptyNotes(keeping open: UUID?) {
-        for note in store.notes where note.id != open && note.isEmptyDraft {
-            store.delete(note)
         }
     }
 

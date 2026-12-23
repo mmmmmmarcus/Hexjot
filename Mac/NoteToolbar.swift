@@ -1,47 +1,24 @@
 import SwiftUI
 
 struct NoteOptionsMenu: View {
-    let tint: NoteTint?
-    let transparency: Double
-    let background: NoteBackgroundStyle
-    let hasNote: Bool
-    let select: (NoteTint?) -> Void
-    let setTransparency: (Double) -> Void
-    let setBackground: (NoteBackgroundStyle) -> Void
-    let delete: () -> Void
+    let canClear: Bool
+    let find: () -> Void
+    let attach: () -> Void
+    let history: () -> Void
+    let clear: () -> Void
 
     var body: some View {
         Menu {
-            Picker("Note Color", selection: Binding(get: { tint }, set: select)) {
-                Text("No Color").tag(nil as NoteTint?)
-                ForEach(NoteTint.selectable, id: \.self) { color in
-                    Text(color.displayName).tag(Optional(color))
-                }
-            }
-            .pickerStyle(.menu)
-            .disabled(!hasNote)
-            Picker("Window Transparency", selection: Binding(
-                get: { NoteTransparency.nearest(to: transparency) },
-                set: { setTransparency($0.rawValue) }
-            )) {
-                ForEach(NoteTransparency.allCases, id: \.self) { preset in
-                    Text(preset.title).tag(preset)
-                }
-            }
-            .pickerStyle(.menu)
-            Picker("Background", selection: Binding(get: { background }, set: { setBackground($0) })) {
-                ForEach(NoteBackgroundStyle.allCases, id: \.self) { style in
-                    Text(style.title).tag(style)
-                }
-            }
-            .pickerStyle(.menu)
+            Button("Find in Note…", systemImage: "magnifyingglass", action: find)
+            Button("Add Image…", systemImage: "photo.badge.plus", action: attach)
+            Button("Recently Cleared…", systemImage: "clock.arrow.circlepath", action: history)
             Divider()
             SettingsLink {
                 Label("Settings…", systemImage: "gearshape")
             }
             Divider()
-            Button("Delete Note", systemImage: "trash", role: .destructive, action: delete)
-                .disabled(!hasNote)
+            Button("Clear Note…", systemImage: "eraser", role: .destructive, action: clear)
+                .disabled(!canClear)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .semibold))

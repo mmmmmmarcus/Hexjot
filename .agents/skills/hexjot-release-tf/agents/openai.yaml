@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hexjot-release-tf"
+  short_description: "双端发布 Hexjot 至 TestFlight 和 GitHub Release"
+  default_prompt: "使用 $hexjot-release-tf 完整发布 Hexjot，更新服务端并验证 iOS TestFlight 和 Mac GitHub Release。"

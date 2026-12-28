@@ -1,7 +1,30 @@
 import SwiftUI
 
+struct ReplayOnboardingButton: View {
+    @State private var showingTour = false
+
+    var body: some View {
+        Button("Replay onboarding") { showingTour = true }
+            .font(.footnote)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("settings.replayOnboarding")
+            #if os(macOS)
+            .sheet(isPresented: $showingTour) {
+                OnboardingView()
+                    .frame(width: 400, height: 580)
+                    .buttonStyle(.plain)
+            }
+            #else
+            .fullScreenCover(isPresented: $showingTour) { OnboardingView() }
+            #endif
+    }
+}
+
 struct OnboardingView: View {
-    let finish: (Bool) -> Void
+    // Only first launch supplies a callback that changes the sync preference.
+    var finish: ((Bool) -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    private var replaying: Bool { finish == nil }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page = 0
     private let titles: [LocalizedStringKey] = [
@@ -15,6 +38,13 @@ struct OnboardingView: View {
     ]
 
     private var isLastPage: Bool { page == titles.count - 1 }
+
+    private var pageDetail: LocalizedStringKey {
+        if replaying && isLastPage {
+            return "Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account."
+        }
+        return details[page]
+    }
 
     private func move(by delta: Int) {
         guard titles.indices.contains(page + delta) else { return }
@@ -54,34 +84,44 @@ struct OnboardingView: View {
                     illustration
                         .frame(width: 300, height: 230)
                         .accessibilityHidden(true)
-                    Spacer(minLength: 32)
+                    Spacer(minLength: replaying ? 12 : 32)
                     VStack(spacing: 16) {
                         Text(titles[page]).font(.largeTitle.bold())
                             .accessibilityAddTraits(.isHeader)
-                        Text(details[page]).font(.body).lineSpacing(5)
+                        Text(pageDetail).font(.body).lineSpacing(5)
                             .foregroundStyle(.white.opacity(0.68))
                     }
                     .multilineTextAlignment(.center)
-                    .frame(minHeight: 144, alignment: .top)
+                    .frame(minHeight: replaying ? 116 : 144, alignment: .top)
                     .id(page)
-                    Spacer(minLength: 24)
+                    Spacer(minLength: replaying ? 12 : 24)
                     Button {
-                        if isLastPage { finish(true) } else { move(by: 1) }
+                        if !isLastPage { move(by: 1) }
+                        else if let finish { finish(true) }
+                        else { dismiss() }
                     } label: {
-                        Text(isLastPage ? "Enable iCloud Sync" : "Next")
+                        Text(isLastPage ? (replaying ? "Done" : "Enable iCloud Sync") : "Next")
                             .font(.headline)
                             .frame(maxWidth: .infinity, minHeight: 56)
                             .foregroundStyle(.black)
                             .background(.white, in: Capsule())
                     }
                     .accessibilityIdentifier("onboarding.next")
-                    Button("Not Now") { finish(false) }
-                        .font(.body.weight(.medium))
-                        .frame(minHeight: 56)
-                        .opacity(isLastPage ? 1 : 0)
-                        .accessibilityIdentifier("onboarding.skip")
-                        .disabled(!isLastPage)
-                        .accessibilityHidden(!isLastPage)
+                    if let finish {
+                        Button("Not Now") { finish(false) }
+                            .font(.body.weight(.medium))
+                            .frame(minHeight: 56)
+                            .opacity(isLastPage ? 1 : 0)
+                            .accessibilityIdentifier("onboarding.skip")
+                            .disabled(!isLastPage)
+                            .accessibilityHidden(!isLastPage)
+                    } else if !isLastPage {
+                        Button("Close") { dismiss() }
+                            .frame(minHeight: 44)
+                            .keyboardShortcut(.cancelAction)
+                    } else {
+                        Color.clear.frame(height: 44)
+                    }
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 12)

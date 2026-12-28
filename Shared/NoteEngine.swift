@@ -60,6 +60,15 @@ struct NoteAppearance: Codable, Equatable, Sendable {
     var background: NoteBackgroundStyle
     var transparency: Double
     var paper: NoteBackgroundStyle
+    // Older per-page preferences predate the Mac tint slider.
+    var tintStrength: Double?
+
+    // Normalize older continuous slider values on read, including during page swipes.
+    var glassStrength: Double { Self.snappedStrength(tintStrength ?? 0.5) }
+
+    static func snappedStrength(_ value: Double) -> Double {
+        (min(1, max(0.1, value)) * 10).rounded() / 10
+    }
 
     static func clamped(_ value: Double) -> Double {
         value.isFinite ? min(0.95, max(0, value)) : 0

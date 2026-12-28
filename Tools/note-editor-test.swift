@@ -28,6 +28,8 @@ struct NoteEditorTests {
         for (source, caret) in [("# 中文正文", 6), ("# 清单\n- 第一项\n- 第二项", 10), ("# **粗体**", 6)] {
             compositionSurvivesRefresh(source, caret: caret)
         }
+        titleAndBody()
+        tintCoverage()
         titlePrefixIsProtected()
         chineseTitleComposition()
         documentSwitch()
@@ -40,6 +42,91 @@ struct NoteEditorTests {
         linedPaper()
         print("\(checks - failures)/\(checks) passed")
         if failures > 0 { exit(1) }
+    }
+
+    static func tintCoverage() {
+        for paper in [true, false] {
+            let neutral = Theme.Colors.noteTintWash(nil, strength: 0.5, paper: paper).resolve(in: EnvironmentValues())
+            let zero = Theme.Colors.noteTintWash(.red, strength: 0, paper: paper).resolve(in: EnvironmentValues())
+            let full = Theme.Colors.noteTintWash(.red, strength: 1, paper: paper).resolve(in: EnvironmentValues())
+            expect(abs(zero.red - neutral.red) < 0.001 && abs(zero.blue - neutral.blue) < 0.001,
+                   "zero strength returns to neutral")
+            expect(full.red - full.green > zero.red - zero.green, "tint adds color")
+            expect(neutral.opacity == zero.opacity && zero.opacity == full.opacity, "tint preserves surface coverage")
+        }
+    }
+
+    static func checkSelection(_ view: NSTextView, tint: NoteTint?) {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+                let neutral: NSColor = name == .aqua ? .black : .white
+                let accent = tint.map { NSColor(Theme.Colors.noteTintAccent($0)) }
+                let caret = accent ?? neutral.withAlphaComponent(0.75)
+                let highlight = accent?.withAlphaComponent(0.35)
+                    ?? neutral.withAlphaComponent(name == .aqua ? 0.18 : 0.24)
+                let background = view.selectedTextAttributes[.backgroundColor] as? NSColor
+                func matches(_ actual: NSColor?, _ expected: NSColor) -> Bool {
+                    guard let a = actual?.usingColorSpace(.sRGB),
+                          let b = expected.usingColorSpace(.sRGB) else { return false }
+                    return abs(a.redComponent - b.redComponent) < 0.001
+                        && abs(a.greenComponent - b.greenComponent) < 0.001
+                        && abs(a.blueComponent - b.blueComponent) < 0.001
+                        && abs(a.alphaComponent - b.alphaComponent) < 0.001
+                }
+                expect(matches(view.insertionPointColor, caret), "caret follows note style in \(name)")
+                expect(matches(background, highlight), "selection follows note style in \(name)")
+            }
+        }
+    }
+
+    static func titleAndBody() {
+        let focus = NoteEditorFocus()
+        let title = NoteTitleLine(title: "Title ✨", tint: .red, focus: focus, setTitle: { _ in })
+        let host = NSHostingView(rootView: title)
+        host.frame = NSRect(x: 20, y: 260, width: 400, height: 32)
+        let document = Document("Body\nSecond line")
+        var editor = document.editor
+        editor.focus = focus
+        let coordinator = editor.makeCoordinator()
+        let scroll = editor.makeScrollView(coordinator: coordinator)
+        scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 250)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(host)
+        window.contentView?.addSubview(scroll)
+        window.contentView?.layoutSubtreeIfNeeded()
+        defer { withExtendedLifetime(window) {} }
+        guard let field = focus.title, let view = focus.body else {
+            expect(false, "title and body are installed")
+            return
+        }
+        expect(field.usesSingleLineMode && !field.allowsEditingTextAttributes && !field.isBordered,
+               "title is a single plain line without a border")
+        window.makeFirstResponder(view)
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        checkSelection(view, tint: nil)
+        var tinted = NoteMarkdownEditor(text: editor.$text, noteID: document.id, tint: .mint,
+                                        focus: focus, onNavigate: { _ in })
+        coordinator.update(from: tinted)
+        checkSelection(view, tint: .mint)
+        tinted.showsTint = false
+        coordinator.update(from: tinted)
+        checkSelection(view, tint: nil)
+        view.moveUp(nil)
+        if let titleEditor = field.currentEditor() as? NSTextView {
+            checkSelection(titleEditor, tint: .red)
+            host.rootView = NoteTitleLine(title: title.title, tint: nil, focus: focus, setTitle: { _ in })
+            host.layoutSubtreeIfNeeded()
+            checkSelection(titleEditor, tint: nil)
+        }
+        expect(field.currentEditor()?.selectedRange.location == title.title.utf16.count, "Up enters the title at its end")
+        (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        expect(window.firstResponder === view && view.selectedRange().location == 0, "Return starts the body")
+        view.deleteBackward(nil)
+        expect(field.currentEditor() != nil && view.string == document.text, "Backspace at the start leaves both lines intact")
+        (field.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        expect(window.firstResponder === view && view.selectedRange().location == 0, "Down starts the body")
+        expect(!view.usesFindBar, "the Mac editor does not install a find bar")
     }
 
     static func linedPaper() {
@@ -73,12 +160,8 @@ struct NoteEditorTests {
         let plainLineHeight = line("line two").top - line("line one").top
 
         coordinator.update(from: editor(.linedPaper))
-        let shift = NotePaperRules.leadingInset(textInset: plainInset.width)
-        expect(abs(line("line one").x - plainX - shift) < 0.01, "lined paper starts text right of the margin line")
-        expect(line("line one").x > NotePaperRules.marginOffset, "text clears the margin")
-        expect(abs(view.textContainer!.size.width - (plainWidth - shift)) < 0.01, "the right inset is unchanged")
+        expect(line("line one").x > NotePaperLayout.marginX, "text clears the margin")
         let row = line("line two").top - line("line one").top
-        expect(abs(row - plainLineHeight - NotePaperRules.extraLineSpacing) < 0.01, "ruled rows add the paper spacing")
         let rules = NotePaperLayout.ruleOffsets(in: view.bounds, of: view).sorted()
         for text in ["line one", "line two", "line three"] {
             let metrics = line(text)
@@ -100,24 +183,25 @@ struct NoteEditorTests {
             bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.alphaComponent ?? 0
         }
         let rule = NotePaperRules.snapped(below[0], scale: scale)
-        expect(alpha(NotePaperRules.marginOffset, 300) > 0.9, "the margin line is painted")
+        expect(alpha(NotePaperLayout.marginX, rule + row / 2) < 0.01, "the scrolling editor leaves the page margin clear")
         expect(alpha(200, rule) > 0.9, "a continuation rule is painted")
         expect(alpha(200, rule + row / 2) < 0.01, "the page between rules stays clear for the window surface")
 
         coordinator.update(from: editor(.plain))
-        expect(abs(line("line one").x - plainX) < 0.01, "plain restores the original text edge")
-        expect(view.textContainerInset == plainInset, "plain restores the original inset")
-        expect(abs(line("line two").top - line("line one").top - plainLineHeight) < 0.01, "plain restores line spacing")
-
+        let plainBaseline = line("line one").baseline
+        let plainFont = view.textStorage?.attribute(.font, at: 9, effectiveRange: nil) as? NSFont
         let selection = NSRange(location: 9, length: 4)
         view.setSelectedRange(selection)
         for style in NoteBackgroundStyle.allCases {
             coordinator.update(from: editor(style))
             expect(view.string == source as String, "switching to \(style) preserves Markdown")
             expect(view.selectedRange() == selection, "switching to \(style) preserves the selection")
-            if style != .linedPaper {
-                expect(abs(line("line one").x - plainX) < 0.01, "\(style) has no ruled margin")
-            }
+            expect(line("line one").x == plainX && view.textContainerInset == plainInset, "\(style) preserves insets")
+            expect(view.textContainer!.size.width == plainWidth, "\(style) preserves wrapping width")
+            expect(line("line one").baseline == plainBaseline, "\(style) preserves the baseline")
+            expect(line("line two").top - line("line one").top == plainLineHeight, "\(style) preserves line spacing")
+            expect(view.textStorage?.attribute(.font, at: 9, effectiveRange: nil) as? NSFont == plainFont,
+                   "\(style) preserves the body font")
         }
     }
 
@@ -311,13 +395,16 @@ struct NoteEditorTests {
         defer { withExtendedLifetime(window) {} }
         let view = scroll.documentView as! NSTextView
         window.makeFirstResponder(view)
+        let originalFrame = window.frame
         coordinator.refreshScroller()
+        expect(scroll.hasVerticalScroller && window.frame == originalFrame, "long notes scroll within the window")
         view.setSelectedRange(NSRange(location: 111, length: 0))
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 320))
         let y = scroll.contentView.bounds.minY
         expect(y > 100, "fixture is scrolled")
         coordinator.update(from: b)
         expect(view.selectedRange().location == 0 && scroll.contentView.bounds.minY == 0, "new note starts at top")
+        expect(!scroll.hasVerticalScroller && window.frame == originalFrame, "short notes keep the window size")
         func attribute(_ key: NSAttributedString.Key, _ text: String) -> Any? {
             view.textStorage?.attribute(key, at: (view.string as NSString).range(of: text).location, effectiveRange: nil)
         }
@@ -338,10 +425,6 @@ struct NoteEditorTests {
         expect(view.performKeyEquivalent(with: key) && next.text.hasSuffix("- [x] item"), "Cmd Return toggles task")
         view.undoManager?.undo()
         expect(view.string.hasSuffix("- [ ] item"), "undo task edit")
-        b.findRequest = 1
-        coordinator.update(from: b)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-        expect(scroll.isFindBarVisible, "page find opens AppKit find bar")
         let list = Document("- [ ] first\n  - child\n- last")
         coordinator.update(from: list.editor)
         func mouse(_ type: NSEvent.EventType, at text: String) -> NSEvent {
@@ -362,14 +445,6 @@ struct NoteEditorTests {
             view.mouseUp(with: mouse(.leftMouseUp, at: "last"))
             expect(list.text == "- last\n- [x] first\n  - child", "dragging a task carries children without toggling")
         }
-        let screen = NSRect(x: 0, y: 0, width: 1000, height: 1000)
-        let frame = NSRect(x: 30, y: 500, width: 440, height: 420)
-        func resize(_ height: CGFloat) -> NSRect {
-            NoteMarkdownEditor.Coordinator.fittedFrame(frame, screen: screen, minimum: 180, chrome: 90, content: height)
-        }
-        expect(resize(1).height == 180, "short notes respect minimum")
-        expect(resize(250).maxY == frame.maxY && resize(250).height == 340, "resize preserves top edge")
-        expect(resize(5000).height == 850, "long notes leave room for scrolling")
     }
 
     static func documentSwitch() {

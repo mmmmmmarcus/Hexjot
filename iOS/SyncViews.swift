@@ -82,6 +82,11 @@ struct MobileSettingsView: View {
                 } footer: {
                     Text("Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account.")
                 }
+                Section {
+                    LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")
+                } footer: {
+                    ReplayOnboardingButton()
+                }
             }
             .onAppear { letter = AppIconPicker.currentLetter }
             .navigationTitle("Settings")

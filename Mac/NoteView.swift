@@ -1,195 +1,441 @@
 import AppKit
 import SwiftUI
+import Combine
+
+@MainActor @Observable
+final class NotePresentation {
+    var showingSettings = false
+}
 
 struct NoteView: View {
     @ObservedObject var store: NoteStore
+    let presentation: NotePresentation
+    let swipes: PassthroughSubject<NoteWindow.Swipe, Never>
+    let settings: SettingsView
     let close: () -> Void
-    @AppStorage("note.auto-height") private var automaticHeight = true
-    @AppStorage("note.auto-highlight") private var autoHighlight = true
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var hovering = false
-    @State private var showingAppearance = false
-    @State private var pickingImage = false
+
+    // Settings participates in paging without creating a stored or synced note.
+    private var pageIDs: [NotePageID] { [.settings] + store.notes.map { .note($0.id) } }
+    private var selectedPage: NotePageID {
+        presentation.showingSettings ? .settings : store.selectedID.map(NotePageID.note) ?? .settings
+    }
+
+    private func neighbor(_ direction: NoteNavigationDirection) -> NotePageID? {
+        selectedPage.neighbor(direction, in: pageIDs)
+    }
+
+    @State private var showingOptions = false
     @State private var showingHistory = false
-    @State private var noteToClear: SpotterNote?
-    @State private var navigationDirection: CGFloat = 1
+    @State private var pickingImage = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            editorToolbar
-            editorContent
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clearNoteAlert($noteToClear, store: store)
-        .pageExtras(store: store, pickingImage: $pickingImage, showingHistory: $showingHistory)
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let id = store.selectedID else { return false }
-            let files = urls.filter(\.isFileURL)
-            for url in files { store.attach(to: id) { try $0.save(file: url) } }
-            return !files.isEmpty
-        }
-        .background(noteSurface)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
-    }
-
-    private var highlighted: Bool { autoHighlight && hovering }
-
-    private var needsTextShadow: Bool {
-        !reduceTransparency && !highlighted && (store.backgroundStyle == .transparent ||
-            (store.backgroundStyle == .plain && store.windowTransparency > 0.65))
-    }
-
-    private var noteSurface: some View {
-        let style = store.backgroundStyle
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
-        return ZStack {
-            if style.isPaper {
-                Theme.Colors.notePaperBackground
-                tintWash
-                NotebookTexture(style: style)
-                    .opacity(highlighted ? 0.55 : 1)
-            } else if reduceTransparency {
-                Color(nsColor: .windowBackgroundColor)
-                if style == .plain { tintWash }
-            } else {
-                // Sample the desktop behind the non-opaque NSWindow. Only the
-                // surface fades, so the text and editing controls stay sharp.
-                // A fully clear NSWindow otherwise passes clicks in blank areas
-                // through to the app behind it. Keep one alpha step for hit testing.
-                if style == .transparent { Color.primary.opacity(1.0 / 255) }
-                if style == .plain || highlighted {
-                    ZStack {
-                        VisualEffectView(material: .hudWindow, blending: .behindWindow)
-                        Color.clear.glassEffect(.regular, in: shape)
-                        if highlighted { Color(nsColor: .windowBackgroundColor).opacity(0.68) }
-                        if style == .plain { tintWash }
+        pages
+            .onReceive(swipes) { event in
+                switch event {
+                case .preview(let travel): previewSwipe(travel)
+                case .commit(let direction):
+                    switch neighbor(direction) {
+                    case .settings: presentation.showingSettings = true
+                    case .note(let id):
+                        if let note = store.notes.first(where: { $0.id == id }) { select(note) }
+                    case nil: previewSwipe(nil)
                     }
-                    .opacity(highlighted ? 1 : 1 - store.windowTransparency)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .pageExtras(store: store, pickingImage: $pickingImage, showingHistory: $showingHistory)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !presentation.showingSettings, let id = store.selectedID else { return false }
+                let files = urls.filter(\.isFileURL)
+                for url in files { store.attach(to: id) { try $0.save(file: url) } }
+                return !files.isEmpty
+            }
+            .contentShape(Rectangle())
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
+    }
+
+    private struct Slide {
+        let from: NotePageID
+        let to: NotePageID
+        var atEdge: Bool { from == to }
+        let direction: CGFloat
+        var fraction: CGFloat = 0
+        var release: Date?
+        var cancelled = false
+
+        var duration: TimeInterval {
+            if atEdge { return 0.34 }
+            return (cancelled ? 0.19 : 0.32) * sqrt(cancelled ? fraction : 1 - fraction)
+        }
+
+        func progress(at date: Date) -> CGFloat {
+            guard let release else { return fraction }
+            let t = min(1, max(0, date.timeIntervalSince(release) / max(duration, 0.001)))
+            if atEdge {
+                // A damped return crosses the resting position once before settling.
+                return fraction * pow(1 - t, 3) * cos(2 * .pi * t)
+            }
+            let remaining = pow(1 - t, 3)
+            return cancelled ? fraction * remaining : 1 - (1 - fraction) * remaining
+        }
+    }
+
+    @State private var slide: Slide?
+    @State private var displayedID: NotePageID?
+    @State private var requestedDirection: CGFloat?
+    @Environment(\.displayScale) private var scale
+
+    private func previewSwipe(_ travel: CGFloat?) {
+        guard !reduceMotion else { return }
+        let from = selectedPage
+        guard let travel else {
+            if var current = slide, current.release == nil {
+                current.cancelled = true
+                current.release = Date()
+                slide = current
+            }
+            return
+        }
+        let d: CGFloat = travel < 0 ? 1 : -1
+        let to = neighbor(d > 0 ? .next : .previous) ?? from
+        let travelMagnitude = abs(travel)
+        let fraction = to == from ? 0.12 * travelMagnitude / (0.35 + travelMagnitude) : min(1, travelMagnitude)
+        slide = Slide(from: from, to: to, direction: d, fraction: fraction)
+    }
+
+    private func switchPage(from old: NotePageID, to new: NotePageID) {
+        defer { displayedID = new; requestedDirection = nil }
+        let pages = pageIDs
+        guard !reduceMotion, let a = pages.firstIndex(of: old), let b = pages.firstIndex(of: new) else {
+            slide = nil
+            return
+        }
+        let direction = requestedDirection ?? (b > a ? 1 : -1)
+        let continuing = slide?.from == old && slide?.to == new && slide?.direction == direction && slide?.release == nil
+        slide = Slide(from: old, to: new, direction: direction,
+                      fraction: continuing ? slide?.fraction ?? 0 : 0, release: Date())
+    }
+
+    private var pages: some View {
+        GeometryReader { geometry in
+            let motion = reduceMotion ? nil : slide
+            let ids = motion.map { $0.atEdge ? [$0.from] : [$0.from, $0.to] } ?? [displayedID ?? selectedPage]
+            TimelineView(.animation(paused: motion?.release == nil)) { time in
+                let width = geometry.size.width
+                let progress = motion?.progress(at: time.date) ?? 0
+                let travel = motion.map { -$0.direction * progress * width } ?? 0
+                let offset = (travel * scale).rounded() / scale
+                let atEdge = motion?.atEdge == true
+                // Keep both TextKit views alive through release and move the pair on one pixel grid.
+                ZStack {
+                    ForEach(ids, id: \.self) { id in
+                        let active = id == selectedPage
+                        page(id, moving: motion != nil && !atEdge, active: active, stretch: atEdge ? offset : 0)
+                            .frame(width: width, height: geometry.size.height)
+                            .clipped()
+                            .allowsHitTesting(active)
+                            .accessibilityHidden(!active)
+                            .offset(x: id == motion?.to && !atEdge ? (motion?.direction ?? 0) * width : 0)
+                            .transition(.identity)
+                    }
+                }
+                .offset(x: atEdge ? 0 : offset)
+                .overlay(alignment: .top) {
+                    editorToolbar(settingsFraction: settingsFraction(for: motion, progress: progress))
                 }
             }
         }
-        .overlay {
-            if highlighted && style.isPaper {
-                shape.strokeBorder(.primary.opacity(0.2), lineWidth: 2)
+        .onAppear { displayedID = selectedPage }
+        .onChange(of: selectedPage, switchPage)
+        .onChange(of: reduceMotion) { if reduceMotion { slide = nil } }
+        .task(id: slide?.release) {
+            guard let current = slide, let release = current.release else { return }
+            try? await Task.sleep(for: .seconds(max(0, current.duration + release.timeIntervalSinceNow)))
+            if !Task.isCancelled && slide?.release == release { slide = nil }
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ id: NotePageID, moving: Bool, active: Bool, stretch: CGFloat) -> some View {
+        switch id {
+        case .settings:
+            settings.offset(x: stretch)
+                .background(colorScheme == .dark ? Color.black : Color.white)
+        case .note(let noteID):
+            if let note = store.notes.first(where: { $0.id == noteID }) {
+                NotePage(store: store, note: note, active: active, moving: moving, stretch: stretch, navigate: navigate)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: highlighted)
-        .allowsHitTesting(false)
     }
 
-    /// The title follows the text past the margin line on a ruled page.
-    private var titleLeadingInset: CGFloat {
-        store.backgroundStyle == .linedPaper
-            ? Theme.Spacing.xxl + NotePaperRules.leadingInset(textInset: Theme.Spacing.xxl)
-            : Theme.Spacing.xxl
+    private func settingsFraction(for motion: Slide?, progress: CGFloat) -> CGFloat {
+        guard let motion, !motion.atEdge else { return presentation.showingSettings ? 1 : 0 }
+        if motion.to == .settings { return progress }
+        if motion.from == .settings { return 1 - progress }
+        return 0
     }
 
-    @ViewBuilder private var tintWash: some View {
-        if let tint = store.selectedNote?.tint {
-            Theme.Colors.noteTintWash(tint)
-        }
-    }
-
-    private var editorContent: some View {
-        VStack(spacing: 0) {
-            if let note = store.selectedNote {
-                NoteTitleHeader(
-                    noteID: note.id, emoji: note.emoji, title: note.title,
-                    setEmoji: { store.setEmoji($0, for: note.id) },
-                    setTitle: { store.setTitle($0, for: note.id) },
-                    moveToBody: store.requestEditorFocus)
-                // The tile lines up with the body text; the hover margin sits outside it.
-                .padding(.horizontal, titleLeadingInset - NoteTitleHeaderMetrics.hoverMargin)
-                .padding(.top, Theme.Spacing.xs)
-                .shadow(color: needsTextShadow ? Theme.Colors.textHalo : .clear, radius: 1.5)
-                PageImages(store: store, note: note).padding(.horizontal, titleLeadingInset)
-                NoteMarkdownEditor(
-                    text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
-                    noteID: note.id,
-                    tint: note.tint,
-                    background: store.backgroundStyle, showsTextShadow: needsTextShadow,
-                    focusRequest: store.editorFocusRequest,
-                    reduceMotion: reduceMotion,
-                    navigationDirection: navigationDirection,
-                    positions: store.positions, findRequest: store.findRequest, automaticHeight: automaticHeight,
-                    onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
-                    onPasteFile: { url in store.attach(to: note.id) { try $0.save(file: url) } },
-                    onNavigate: navigate)
-                .frame(maxHeight: .infinity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private var editorToolbar: some View {
+    private func editorToolbar(settingsFraction: CGFloat) -> some View {
         ZStack {
-            NotePagination(notes: store.notes, selectedID: store.selectedID, select: select)
-                .padding(.horizontal, Theme.Size.noteToolbarTitleInset)
-                .frame(maxWidth: .infinity)
+            GeometryReader { bounds in
+                let width = bounds.size.width
+                ZStack {
+                    if settingsFraction < 1 {
+                        NotePagination(notes: store.notes, selectedID: store.selectedID, select: select)
+                            .offset(x: width * settingsFraction)
+                            .allowsHitTesting(!presentation.showingSettings)
+                            .accessibilityHidden(presentation.showingSettings)
+                    }
+                    if settingsFraction > 0 {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 15, weight: .medium))
+                            .accessibilityLabel("Settings")
+                            .accessibilityHidden(!presentation.showingSettings)
+                            .offset(x: (width + Theme.Size.noteEmojiMarker) / 2 * (settingsFraction - 1))
+                    }
+                }
+                .frame(width: width, height: bounds.size.height)
+                .clipped()
+            }
+            .frame(height: Theme.Size.noteEmojiMarker)
+            .padding(.horizontal, Theme.Size.noteToolbarTitleInset)
 
-            HStack(spacing: Theme.Spacing.sm) {
-                // The window hides its standard buttons, so close is a toolbar control like the rest.
-                NoteGlassButton(systemImage: "xmark", help: "Close Notes", action: close)
+            HStack {
+                toolbarButton("xmark", label: "Close Notes", action: close)
+                    .overlay { CloseButtonMouseTarget(close: close).accessibilityHidden(true) }
                     .keyboardShortcut("w", modifiers: .command)
 
                 Spacer(minLength: 0)
 
-                NoteGlassButton(systemImage: "paintpalette", help: String(localized: "Appearance")) {
-                    showingAppearance.toggle()
+                if presentation.showingSettings {
+                    toolbarButton("chevron.right", label: "Show Notes") { presentation.showingSettings = false }
+                } else {
+                    toolbarButton("ellipsis", label: "Note Options") {
+                        showingOptions.toggle()
+                    }
+                    .contextMenu {
+                        Button("Add Image…", systemImage: "photo.badge.plus") { pickingImage = true }
+                        Button("Settings…", systemImage: "gearshape") { presentation.showingSettings = true }
+                    }
+                    .popover(isPresented: $showingOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                        NoteOptionsPanel(store: store,
+                            history: { showingHistory = true })
+                    }
                 }
-
-                NoteOptionsMenu(
-                    canClear: store.selectedNote?.canClear ?? false, find: store.findInPage,
-                    attach: { pickingImage = true }, history: { showingHistory = true },
-                    clear: { noteToClear = store.selectedNote })
             }
             .padding(.horizontal, Theme.Spacing.xl)
         }
-        .frame(
-            maxWidth: .infinity, minHeight: Theme.Size.noteToolbarHeight,
-            maxHeight: Theme.Size.noteToolbarHeight)
-        // Anchor to the whole toolbar so either side leaves the writing visible.
-        .popover(isPresented: $showingAppearance, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
-            NoteAppearancePanel(store: store)
+        .padding(.top, Theme.Spacing.xl)
+        .frame(height: Theme.Size.noteToolbarHeight, alignment: .top)
+    }
+
+    private func toolbarButton(_ symbol: String, label: LocalizedStringKey,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: Theme.Size.noteToolbarButton, height: Theme.Size.noteToolbarButton)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(Text(label))
+        .help(Text(label))
     }
 
     private func select(_ note: SpotterNote) {
-        let current = store.notes.firstIndex { $0.id == store.selectedID } ?? 0
-        let next = store.notes.firstIndex { $0.id == note.id } ?? current
-        navigationDirection = next >= current ? 1 : -1
+        presentation.showingSettings = false
         store.select(note)
         store.requestEditorFocus()
     }
 
     private func navigate(_ direction: NoteNavigationDirection) {
-        navigationDirection = direction == .next ? 1 : -1
+        requestedDirection = direction == .next ? 1 : -1
         _ = store.selectAdjacent(direction)
     }
 }
 
-/// One Liquid Glass toolbar control: an interactive glass circle holding a single glyph.
-struct NoteGlassButton: View {
-    let systemImage: String
-    let help: String
-    let action: () -> Void
+/// Leave keyboard and accessibility activation to the SwiftUI button underneath.
+private struct CloseButtonMouseTarget: NSViewRepresentable {
+    let close: () -> Void
+
+    func makeNSView(context: Context) -> Target { Target() }
+
+    func updateNSView(_ view: Target, context: Context) {
+        view.close = close
+    }
+
+    final class Target: NSView {
+        var close: (() -> Void)?
+        private var press: NSEvent?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            press = event
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let press else { return }
+            let start = press.locationInWindow
+            let point = event.locationInWindow
+            guard hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
+            self.press = nil
+            window?.performDrag(with: press)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard press != nil else { return }
+            press = nil
+            if NSBezierPath(ovalIn: bounds).contains(convert(event.locationInWindow, from: nil)) {
+                close?()
+            }
+        }
+    }
+}
+
+private struct NotePage: View {
+    @ObservedObject var store: NoteStore
+    let note: SpotterNote
+    let active: Bool
+    let moving: Bool
+    let stretch: CGFloat
+    let navigate: (NoteNavigationDirection) -> Void
+    @State private var focus = NoteEditorFocus()
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.displayScale) private var scale
+
+    private var appearance: NoteAppearance { store.appearance(for: note.id) }
+    private var glassTint: NoteTint? { appearance.background == .plain ? note.tint : nil }
+    private var needsTextShadow: Bool { !reduceTransparency && appearance.background == .transparent }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .semibold))
-                .frame(
-                    width: Theme.Size.noteGlassButton, height: Theme.Size.noteGlassButton)
-                .contentShape(Circle())
+        editorContent
+            .padding(.top, Theme.Size.noteToolbarHeight)
+            .overlay(alignment: .leading) {
+                if appearance.background == .linedPaper {
+                    let stroke = NotePaperRules.strokeWidth(scale: scale)
+                    Rectangle()
+                        .fill(Theme.Colors.notePaperMargin)
+                        .frame(width: stroke)
+                        .offset(x: NotePaperRules.snapped(NotePaperLayout.marginX, scale: scale) - stroke / 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .offset(x: stretch)
+            .background(surface.allowsHitTesting(false))
+    }
+
+    private var surface: some View {
+        let style = appearance.background
+        return ZStack {
+            if style.isPaper {
+                Theme.Colors.notePaperBackground
+            } else if reduceTransparency {
+                Color(nsColor: .windowBackgroundColor)
+            } else if style == .plain {
+                ZStack {
+                    VisualEffectView(material: .hudWindow, blending: .behindWindow)
+                    Color.clear.glassEffect(.regular, in: .rect(cornerRadius: moving ? 0 : Theme.Radius.window))
+                }
+                .opacity(0.7)
+            } else {
+                Color.primary.opacity(1.0 / 255)
+            }
+            if style == .plain {
+                Rectangle()
+                    .fill(Theme.Colors.noteTintWash(glassTint, strength: appearance.glassStrength, paper: false))
+                    .animation(reduceMotion || moving ? nil : NoteAppearancePanel.tintAnimation, value: glassTint)
+            }
+            if style.isPaper { NotebookTexture(style: style) }
         }
-        .buttonStyle(.plain)
-        .frame(width: Theme.Size.noteGlassButton, height: Theme.Size.noteGlassButton)
-        .focusable(false)
-        .accessibilityLabel(help)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .help(help)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var editorContent: some View {
+        VStack(spacing: 0) {
+            NoteTitleLine(title: note.title, tint: glassTint, focus: focus,
+                          setTitle: { store.setTitle($0, for: note.id) })
+            .padding(.horizontal, Theme.Spacing.xxl)
+            // The toolbar already leaves 4 pt below its buttons and the editor has a 6 pt inset.
+            .padding(.top, Theme.Spacing.xl)
+            .padding(.bottom, Theme.Spacing.sm)
+            .shadow(color: needsTextShadow ? Theme.Colors.textHalo : .clear, radius: 1.5)
+            PageImages(store: store, note: note).padding(.horizontal, Theme.Spacing.xxl)
+            NoteMarkdownEditor(
+                text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
+                noteID: note.id,
+                tint: glassTint,
+                background: appearance.background, showsTextShadow: needsTextShadow,
+                focusRequest: store.editorFocusRequest,
+                active: active,
+                positions: store.positions, focus: focus,
+                onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
+                onPasteFile: { url in store.attach(to: note.id) { try $0.save(file: url) } },
+                onNavigate: navigate)
+            .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// The editor moves away from the pointer during a swipe. Track the entire
+/// gesture in the stationary window, including release and trailing momentum.
+final class NoteWindow: NSWindow {
+    enum Swipe {
+        case preview(CGFloat?)
+        case commit(NoteNavigationDirection)
+    }
+
+    let swipes = PassthroughSubject<Swipe, Never>()
+    private var tracker = NoteSwipeTracker()
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .scrollWheel, handleScroll(event) { return }
+        super.sendEvent(event)
+    }
+
+    private func handleScroll(_ event: NSEvent) -> Bool {
+        let phase = Self.swipePhase(of: event)
+        if phase == .began {
+            if tracker.horizontalTravel != nil { swipes.send(.preview(nil)) }
+            tracker = NoteSwipeTracker()
+            guard event.hasPreciseScrollingDeltas, let contentView,
+                  event.locationInWindow.y < contentView.bounds.height - Theme.Size.noteToolbarHeight
+            else { return false }
+            // Leave horizontal attachment strips to their own scroll views.
+            let hit = contentView.hitTest(event.locationInWindow)
+            if let scroll = hit?.enclosingScrollView, scroll.hasHorizontalScroller { return false }
+        }
+        let width = max(1, frame.width)
+        let dragging = tracker.horizontalTravel != nil
+        let outcome = tracker.handle(
+            phase: phase, deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+            isDirectionInverted: event.isDirectionInvertedFromDevice, time: event.timestamp, width: width)
+        if let direction = outcome.navigation {
+            swipes.send(.commit(direction))
+        } else if dragging && tracker.horizontalTravel == nil {
+            swipes.send(.preview(nil))
+        } else if let travel = tracker.horizontalTravel, phase == .changed || phase == .began {
+            swipes.send(.preview(travel / width))
+        }
+        return outcome.consumesEvent
+    }
+
+    private static func swipePhase(of event: NSEvent) -> NoteSwipePhase {
+        if event.momentumPhase != [] { return .momentum }
+        let phase = event.phase
+        if phase.contains(.began) { return .began }
+        if phase.contains(.ended) { return .ended }
+        if phase.contains(.cancelled) { return .cancelled }
+        if phase.contains(.changed) || phase.contains(.stationary) { return .changed }
+        return .idle
     }
 }

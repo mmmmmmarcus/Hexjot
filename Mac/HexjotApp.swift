@@ -5,11 +5,16 @@ struct HexjotApp: App {
     @NSApplicationDelegateAdaptor(Workspace.self) var workspace
 
     var body: some Scene {
-        Settings { SettingsView(hotKeys: workspace.hotKeys, sync: workspace.sync, updates: workspace.updates) }
+        // AppKit owns the window. This scene hosts the application menu commands.
+        Settings { EmptyView() }
             .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { workspace.show(settings: true) }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") {
-                        workspace.showSettings()
+                        workspace.show(settings: true)
                         Task { await workspace.updates.check() }
                     }
                 }
@@ -26,8 +31,6 @@ private struct NoteList: View {
     let workspace: Workspace
 
     var body: some View {
-        Button("Find in Note…") { store.findInPage() }.keyboardShortcut("f")
-        Divider()
         ForEach(Array(store.notes.enumerated()), id: \.element.id) { index, note in
             Button(note.label) {
                 store.select(note)
@@ -63,21 +66,6 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         hotKeys.start()
         updates.checkIfDue()
-        // The Notes window floats, so Settings floats too or it would open behind it.
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
-        ) { notification in
-            guard let window = notification.object as? NSWindow else { return }
-            MainActor.assumeIsolated {
-                if window.identifier?.rawValue.contains("Settings") == true { window.level = .floating }
-            }
-        }
-    }
-
-    /// Opens the Settings window above the floating Notes window.
-    func showSettings() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -89,17 +77,23 @@ final class Workspace: NSObject, NSApplicationDelegate {
         return false
     }
 
-    func show() {
+    private let presentation = NotePresentation()
+
+    func show(settings: Bool = false) {
+        presentation.showingSettings = settings
         if window == nil {
-            let view = NoteView(store: store) { [weak self] in self?.window?.close() }
+            let panel = NoteWindow(contentRect: NSRect(x: 0, y: 0, width: Theme.Size.noteWindowWidth,
+                                                     height: Theme.Size.noteWindowHeight),
+                                 styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                                 backing: .buffered, defer: false)
+            let view = NoteView(store: store, presentation: presentation, swipes: panel.swipes,
+                                settings: SettingsView(hotKeys: hotKeys, sync: sync, updates: updates)) {
+                [weak self] in self?.window?.close()
+            }
             let host = NSHostingView(rootView: view)
             host.sizingOptions = []
             // The custom toolbar occupies the transparent title bar inside the window frame.
             host.safeAreaRegions = []
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Theme.Size.noteWindowWidth,
-                                                     height: Theme.Size.noteWindowHeight),
-                                 styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-                                 backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
@@ -122,7 +116,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        store.requestEditorFocus()
+        if !settings { store.requestEditorFocus() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

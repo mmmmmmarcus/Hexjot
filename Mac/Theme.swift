@@ -1,8 +1,5 @@
 import SwiftUI
 enum Theme {
-    enum Animation {
-        static let pageSwitch: TimeInterval = 0.16
-    }
     enum Spacing {
         static let xxs: CGFloat = 2
         static let xs: CGFloat = 4
@@ -23,13 +20,13 @@ enum Theme {
         static let noteWindowMinimumWidth: CGFloat = 360
         static let noteWindowMinimumHeight: CGFloat = 180
         static let noteToolbarHeight: CGFloat = 48
-        static let noteGlassButton: CGFloat = 24
+        static let noteToolbarButton: CGFloat = 28
         static let noteEmojiFont: CGFloat = 14.4
         // Keep a generous hit target even though the emoji itself is small.
         static let noteEmojiMarker: CGFloat = 32
         static let noteDot: CGFloat = 5
         static let noteDotSelected: CGFloat = 8
-        static let noteToolbarTitleInset: CGFloat = 70
+        static let noteToolbarTitleInset = Spacing.xl + noteToolbarButton
     }
     enum Colors {
         static let textHalo = adaptive(dark: .black.opacity(0.9), light: .white.opacity(0.95))
@@ -38,12 +35,17 @@ enum Theme {
         static let border = adaptive(dark: .white.opacity(0.20), light: .black.opacity(0.18))
         static let textSecondary = adaptive(dark: .white.opacity(0.60), light: .black.opacity(0.62))
         static let textTertiary = adaptive(dark: .white.opacity(0.40), light: .black.opacity(0.42))
+        static let noteCaret = adaptive(dark: .white.opacity(0.75), light: .black.opacity(0.75))
+        static let noteSelection = adaptive(dark: .white.opacity(0.24), light: .black.opacity(0.18))
         static func noteTintAccent(_ tint: NoteTint) -> Color {
             adaptive(dark: darkNoteTint(tint), light: lightNoteTint(tint))
         }
 
-        static func noteTintWash(_ tint: NoteTint) -> Color {
-            adaptive(dark: darkNoteTint(tint).opacity(0.24), light: lightNoteTint(tint).opacity(0.16))
+        /// Mix only the color. Coverage stays constant even with No Color selected.
+        static func noteTintWash(_ tint: NoteTint?, strength: Double, paper: Bool) -> Color {
+            let neutral = paper ? notePaperBackground : Color(nsColor: .windowBackgroundColor)
+            let color = tint.map(noteTintAccent) ?? neutral
+            return neutral.mix(with: color, by: strength).opacity(0.36)
         }
 
         // Lined Paper's untinted page, rules and margin: Clackety Clack's paper stops, opaque in both appearances.
@@ -56,11 +58,6 @@ enum Theme {
         static let notePaperMargin = adaptive(
             dark: Color(.sRGB, red: 92 / 255, green: 69 / 255, blue: 76 / 255),
             light: Color(.sRGB, red: 239 / 255, green: 165 / 255, blue: 171 / 255))
-        static let notePaperTintedRule = adaptive(dark: .white.opacity(0.14), light: .black.opacity(0.12))
-        static func notePaperTintedMargin(_ tint: NoteTint) -> Color {
-            adaptive(dark: darkNoteTint(tint).opacity(0.55), light: lightNoteTint(tint).opacity(0.55))
-        }
-
         private static func darkNoteTint(_ tint: NoteTint) -> Color {
             switch tint {
             case .red: Color(red: 1.00, green: 0.42, blue: 0.42)

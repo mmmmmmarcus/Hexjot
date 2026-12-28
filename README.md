@@ -6,9 +6,9 @@ Use Xcode 26 and XcodeGen. Run `xcodegen generate` after adding files, then buil
 
 Hexjot has six reusable notes in a fixed order. A fresh install starts with a welcome, advanced tips and four blank pages. Use the numbered emoji to switch pages. Clear Note removes the title, body and images while keeping the page, emoji and color. Untouched pages are local defaults until edited. Existing notes keep their IDs and customizations. If an older archive exceeds the available spaces, the most recently created legacy notes are shown and the rest remain in the archive and sync data.
 
-On Mac, Control-Option-Command-Period toggles the window. Command-0 shows the window. Use the Notes menu to switch notes. Settings shows the iCloud sync status.
+On Mac, Control-Option-Command-Period toggles the window. Command-0 shows the window. Use the Notes menu to switch notes, or swipe horizontally over the editor to slide the title, images and text together with the paper and preview the adjacent page. Release after a fifth of the window width (up to 112 pt) or flick to switch. A short, slow swipe returns to the current note. Press Command-Comma (⌘,), swipe right from the first note, or choose Settings from the three-dot button’s context menu to open Settings in the same window. Swiping past the last note springs back. Settings shows the iCloud sync status.
 
-On iPhone and iPad, pick a single letter A–Z for the Home Screen icon when you first open Hexjot, or use **… → Settings → App Icon** at any time. Tap a letter to preview it, then confirm to apply. Choose J to restore the default. Each device keeps its own icon. The Mac uses J. See the [Blender source and export instructions](Design/MetalStud/V4/README.md).
+On iPhone and iPad, open **… → Settings → App Icon** to pick a single letter A–Z for the Home Screen icon. Tap a letter to preview it, then confirm to apply. Choose J to restore the default. Each device keeps its own icon. The Mac uses J. See the [Blender source and export instructions](Design/MetalStud/V4/README.md).
 
 ## Editing
 
@@ -17,16 +17,16 @@ Each device remembers the caret and vertical scroll offset of each page independ
 | Shortcut | Action |
 | --- | --- |
 | ⌘1 through ⌘6 | Open a page by number |
-| ⌘F | Find text in the current body |
+| ⌘F | Find text in the current body on iPhone and iPad |
 | ⌘Return | Check or uncheck the task on the current line |
 | ⇧⌘M | Toggle Markdown highlighting around a selection with `==text==` |
 | ⌃⌘↑ or ⌃⌘↓ | Move a list item with its children among siblings |
 
 Drag a bullet, number or checkbox on Mac to reorder items. On touch screens use the move buttons above the keyboard. Numbered lists renumber automatically. Fenced code blocks get basic keyword, type, string, number and comment colors.
 
-Open the palette in the toolbar to customize the current page. Translucent offers a transparency slider and a tint. Clear reveals the desktop on Mac or the app background on iOS. Notebook offers blank, lined, dotted and grid paper. Each device remembers each page’s background, paper and transparency. Preset and custom tints sync with the note. On Mac, Auto Highlight increases contrast while the pointer is over the window.
+On Mac, the first line is a fixed-style title. Return or Down moves to the start of the body. Up on the first body line or Backspace at the start returns to the title. Drag an edge or corner to resize the window. Long notes scroll within it.
 
-On Mac, Auto-Size Window Height follows the content up to the available screen space or 85% of the usable display. Resizing vertically by hand turns it off. Enable it again in the appearance panel.
+On Mac, click the three-dot button to change the emoji, choose a background, adjust tint strength, clear the note or view its cleared versions. Right-click the glass preview for Clear, the blank preview for Dots or Grid, or the three-dot button for Add Image and Settings. Only Glass shows color controls. Tint strength snaps from 10% to 100% in 10% steps. The selected color syncs with the note, and tint strength stays on this Mac.
 
 Open Recently Cleared from the page menu to preview and restore a previous title, body and attachments. A restore saves the current nonempty contents first. This history stays on the device for 60 days. Clears and restores sync as ordinary edits.
 

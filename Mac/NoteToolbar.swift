@@ -1,38 +1,85 @@
 import SwiftUI
 
-struct NoteOptionsMenu: View {
-    let canClear: Bool
-    let find: () -> Void
-    let attach: () -> Void
+struct NoteOptionsPanel: View {
+    @ObservedObject var store: NoteStore
     let history: () -> Void
-    let clear: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pickingEmoji = false
 
     var body: some View {
-        Menu {
-            Button("Find in Note…", systemImage: "magnifyingglass", action: find)
-            Button("Add Image…", systemImage: "photo.badge.plus", action: attach)
-            Button("Recently Cleared…", systemImage: "clock.arrow.circlepath", action: history)
-            Divider()
-            SettingsLink {
-                Label("Settings…", systemImage: "gearshape")
+        VStack(alignment: .leading, spacing: 24) {
+            if let note = store.selectedNote {
+                HStack(spacing: 8) {
+                    Button { pickingEmoji = true } label: {
+                        Group {
+                            if let emoji = note.emoji {
+                                // Center the emoji ink within the 20-point font’s line box.
+                                Text(emoji).offset(y: 1)
+                            } else {
+                                Image(systemName: "face.smiling")
+                            }
+                        }
+                        .font(.system(size: 20))
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.12), in: Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(note.emoji == nil ? "Add Emoji" : "Change Emoji")
+                    .popover(isPresented: $pickingEmoji, arrowEdge: .bottom) {
+                        EmojiPicker(selected: note.emoji) { choice in
+                            store.setEmoji(choice, for: note.id)
+                            pickingEmoji = false
+                        }
+                    }
+                    .onChange(of: note.id) { pickingEmoji = false }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(note.displayTitle).font(.system(size: 15, weight: .bold))
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            if context.date.timeIntervalSince(note.updatedAt) < 60 {
+                                Text("Updated just now")
+                            } else {
+                                let relative = RelativeDateTimeFormatter().localizedString(
+                                    for: note.updatedAt, relativeTo: context.date)
+                                Text("Updated \(relative)")
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                }
             }
-            Divider()
-            Button("Clear Note…", systemImage: "eraser", role: .destructive, action: clear)
-                .disabled(!canClear)
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
-                .frame(width: Theme.Size.noteGlassButton, height: Theme.Size.noteGlassButton)
-                .contentShape(Circle())
+            NoteAppearancePanel(store: store)
+            VStack(spacing: 8) {
+                actionRow("Clear Note", icon: "eraser.fill") {
+                    if let id = store.selectedID { store.clear(id) }
+                }
+                .disabled(store.selectedNote?.canClear != true)
+                actionRow("View history…", icon: "clock.arrow.circlepath", action: history)
+            }
         }
-        .menuStyle(.button)
+        .font(.system(size: 13))
+        .padding(16)
+        .frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func actionRow(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            dismiss()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).frame(width: 16)
+                Text(title).fontWeight(.semibold)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .background(.primary.opacity(0.09), in: Capsule())
+            .contentShape(Capsule())
+        }
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .frame(width: Theme.Size.noteGlassButton, height: Theme.Size.noteGlassButton)
-        .focusable(false)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .help("Note Options")
-        .accessibilityLabel("Note Options")
     }
 }
 
@@ -45,7 +92,7 @@ struct NotePagination: View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    HStack(spacing: Theme.Spacing.md) {
+                    HStack(spacing: Theme.Spacing.xs) {
                         ForEach(notes) { note in
                             Button { select(note) } label: {
                                 marker(for: note, isSelected: note.id == selectedID)

@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -43,18 +42,126 @@ private enum NoteListMarker {
     }
 }
 
+/// Cross the title/body boundary without merging the two stored strings.
+@MainActor
+final class NoteEditorFocus {
+    weak var title: NSTextField?
+    weak var body: NSTextView?
+
+    func enterTitle() {
+        guard let title, title.window?.makeFirstResponder(title) == true,
+              let editor = title.currentEditor() else { return }
+        editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+    }
+
+    func enterBody() {
+        guard let body, body.window?.makeFirstResponder(body) == true else { return }
+        let start = NSRange(location: body.string.hasPrefix("# ") ? 2 : 0, length: 0)
+        body.setSelectedRange(start)
+        body.scrollRangeToVisible(start)
+    }
+}
+
+private extension NSTextView {
+    func applyNoteSelection(_ tint: NoteTint?) {
+        let accent = tint.map { NSColor(Theme.Colors.noteTintAccent($0)) }
+        insertionPointColor = accent ?? NSColor(Theme.Colors.noteCaret)
+        selectedTextAttributes = [
+            .backgroundColor: accent?.withAlphaComponent(0.35) ?? NSColor(Theme.Colors.noteSelection)
+        ]
+    }
+}
+
+// AppKit shares the window's field editor. Style it as soon as the title gains focus.
+private final class NoteTitleCell: NSTextFieldCell {
+    var tint: NoteTint?
+
+    override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
+        let editor = super.setUpFieldEditorAttributes(textObj)
+        (editor as? NSTextView)?.applyNoteSelection(tint)
+        return editor
+    }
+}
+
+/// Plain text keeps the first line independent of Markdown commands and pasted styling.
+struct NoteTitleLine: NSViewRepresentable {
+    let title: String
+    let tint: NoteTint?
+    let focus: NoteEditorFocus
+    let setTitle: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        let cell = NoteTitleCell(textCell: title)
+        cell.tint = tint
+        field.cell = cell
+        field.isEditable = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.lineBreakMode = .byTruncatingTail
+        field.allowsEditingTextAttributes = false
+        field.font = .systemFont(ofSize: 24, weight: .bold)
+        field.textColor = .labelColor
+        field.placeholderString = String(localized: "Title")
+        field.setAccessibilityLabel(String(localized: "Title"))
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        focus.title = field
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if let cell = field.cell as? NoteTitleCell, cell.tint != tint {
+            cell.tint = tint
+            (field.currentEditor() as? NSTextView)?.applyNoteSelection(tint)
+        }
+        if field.stringValue != title, field.currentEditor() == nil {
+            field.stringValue = title
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NoteTitleLine
+        init(_ parent: NoteTitleLine) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField,
+                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+            parent.setTitle(field.stringValue)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            let atEnd = textView.selectedRange() == NSRange(location: textView.string.utf16.count, length: 0)
+            if command == #selector(NSResponder.insertNewline(_:)) ||
+                command == #selector(NSResponder.moveDown(_:)) ||
+                (atEnd && command == #selector(NSResponder.moveRight(_:))) {
+                parent.focus.enterBody()
+                return true
+            }
+            return false
+        }
+    }
+}
+
 struct NoteMarkdownEditor: NSViewRepresentable {
     @Binding var text: String
     let noteID: UUID
     let tint: NoteTint?
+    var showsTint = true
     var background: NoteBackgroundStyle = .plain
     var showsTextShadow = false
     var focusRequest = 0
-    var reduceMotion = false
-    var navigationDirection: CGFloat = 1
+    var active = true
     var positions: NotePositions?
-    var findRequest = 0
-    var automaticHeight = false
+    var focus: NoteEditorFocus?
     var onPasteImage: ((Data) -> Void)?
     var onPasteFile: ((URL) -> Void)?
     let onNavigate: (NoteNavigationDirection) -> Void
@@ -120,7 +227,9 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         textView.font = .preferredFont(forTextStyle: .body)
         textView.isRichText = false
         textView.allowsUndo = true
-        textView.usesFindBar = true
+        textView.isEditable = active
+        focus?.body = textView
+        textView.noteFocus = focus
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -128,7 +237,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         // The note's source is Markdown, so pasted text lands verbatim: smart insert would add or
         // eat a space around it, which is both wrong for syntax and wrong for scripts without spaces.
         textView.smartInsertDeleteEnabled = false
-        textView.textContainerInset = NSSize(width: Theme.Spacing.xxl, height: Theme.Spacing.xxl)
+        textView.textContainerInset = NSSize(width: Theme.Spacing.xxl, height: Theme.Spacing.sm)
         textView.minSize = .zero
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -138,10 +247,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         scrollView.documentView = textView
         coordinator.textView = textView
         scrollView.layoutHandler = { [weak coordinator] in coordinator?.refreshScroller() }
-        // A sideways swipe takes the ⌘[ / ⌘] path, so focus and the caret land the same way.
-        scrollView.navigationHandler = { [weak coordinator] direction in
-            coordinator?.navigate(direction)
-        }
         coordinator.applyTint()
         coordinator.applyBackground()
         coordinator.highlight()
@@ -149,10 +254,13 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         coordinator.restorePosition()
 
         DispatchQueue.main.async {
-            textView.window?.makeFirstResponder(textView)
             coordinator.refreshScroller()
         }
         return scrollView
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.savePosition()
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -172,10 +280,8 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         private var codeRanges: [NSRange] = []
         private var isHighlighting = false
         private var taskMarkers: [(range: NSRange, state: NSRange, isDone: Bool)] = []
-        private var fadeGeneration = 0
         private var pendingScroll: CGFloat?
         private var saveWork: DispatchWorkItem?
-        private var sizeWork: DispatchWorkItem?
         private var applyingDocument = false
 
         func observePosition(_ scroll: NSScrollView) {
@@ -189,7 +295,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         }
 
         @objc private func scheduleSave() {
-            guard !applyingDocument, pendingScroll == nil, parent.positions != nil else { return }
+            guard parent.active, !applyingDocument, pendingScroll == nil, parent.positions != nil else { return }
             saveWork?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.savePosition() }
             saveWork = work
@@ -198,7 +304,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
 
         @objc func savePosition() {
             saveWork?.cancel()
-            guard let view = textView, !applyingDocument, !view.hasMarkedText() else { return }
+            guard parent.active, let view = textView, !applyingDocument, !view.hasMarkedText() else { return }
             parent.positions?.save(parent.noteID, caret: view.selectedRange().location,
                 scroll: pendingScroll ?? view.enclosingScrollView?.contentView.bounds.minY ?? 0)
         }
@@ -216,31 +322,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             }
         }
 
-        private func fitHeight(_ contentHeight: CGFloat, in scroll: NSScrollView) {
-            sizeWork?.cancel()
-            guard parent.automaticHeight, let window = scroll.window, scroll.contentView.bounds.height > 0,
-                  !window.inLiveResize, window.isVisible else { return }
-            let work = DispatchWorkItem { [weak self, weak window, weak scroll] in
-                guard let self, self.parent.automaticHeight, let window, let scroll,
-                      !window.inLiveResize, !window.styleMask.contains(.fullScreen),
-                      self.textView?.hasMarkedText() == false, let screen = window.screen else { return }
-                let frame = Self.fittedFrame(window.frame, screen: screen.visibleFrame,
-                    minimum: window.minSize.height, chrome: window.frame.height - scroll.contentView.bounds.height,
-                    content: contentHeight)
-                if abs(frame.height - window.frame.height) > 1 { window.setFrame(frame, display: true) }
-            }
-            sizeWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: work)
-        }
-
-        static func fittedFrame(_ current: NSRect, screen: NSRect, minimum: CGFloat,
-                                chrome: CGFloat, content: CGFloat) -> NSRect {
-            let top = min(current.maxY, screen.maxY)
-            let limit = min(screen.height * 0.85, top - screen.minY)
-            let height = max(minimum, chrome + 54, min(limit, ceil(chrome + content)))
-            return NSRect(x: current.minX, y: max(screen.minY, top - height), width: current.width, height: height)
-        }
-
         /// The plain slate every pass starts from, and the attributes typing inherits.
         static let baseAttributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.preferredFont(forTextStyle: .body),
@@ -252,27 +333,20 @@ struct NoteMarkdownEditor: NSViewRepresentable {
         }
 
         func update(from incoming: NoteMarkdownEditor) {
-            let focusRequested = parent.focusRequest != incoming.focusRequest
+            let focusRequested = incoming.active && (!parent.active || parent.focusRequest != incoming.focusRequest)
             let noteChanged = parent.noteID != incoming.noteID
-            let findRequested = parent.findRequest != incoming.findRequest
-            if noteChanged { savePosition() }
+            if noteChanged || (parent.active && !incoming.active) { savePosition() }
+            if parent.active != incoming.active { textView?.isEditable = incoming.active }
+            let selectionChanged = parent.showsTint != incoming.showsTint
             let tintChanged = parent.tint != incoming.tint
             let backgroundChanged = parent.background != incoming.background || parent.showsTextShadow != incoming.showsTextShadow
             parent = incoming
             guard let textView else { return }
-            if tintChanged { applyTint() }
+            if tintChanged || selectionChanged { applyTint() }
             if tintChanged || backgroundChanged { applyBackground() }
-            if findRequested {
+            if focusRequested {
                 DispatchQueue.main.async { [weak textView] in
-                    textView?.window?.makeFirstResponder(textView)
-                    let item = NSMenuItem()
-                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
-                    textView?.performTextFinderAction(item)
-                }
-            }
-            if focusRequested && !findRequested {
-                DispatchQueue.main.async { [weak textView] in
-                    guard let textView else { return }
+                    guard let textView, textView.isEditable else { return }
                     textView.window?.makeFirstResponder(textView)
                 }
             }
@@ -297,72 +371,20 @@ struct NoteMarkdownEditor: NSViewRepresentable {
                 highlight()
             }
             refreshScroller()
-            if noteChanged {
-                animateSwitch(scrollView: textView.enclosingScrollView)
-            }
         }
 
-        // Presentation-only translation keeps the editor and window layout stationary.
-        private func animateSwitch(scrollView: NSScrollView?) {
-            guard let scrollView else { return }
-            fadeGeneration += 1
-            let generation = fadeGeneration
-            scrollView.layer?.removeAnimation(forKey: "note-switch-translation")
-            guard !parent.reduceMotion else { scrollView.alphaValue = 1; return }
-            scrollView.alphaValue = 0
-            // Commit the transparent frame first; otherwise AppKit coalesces both values and draws
-            // only the final opaque state, making the animation appear to be missing.
-            DispatchQueue.main.async { [weak self, weak scrollView] in
-                guard let self, self.fadeGeneration == generation, let scrollView else { return }
-                scrollView.wantsLayer = true
-                let translation = CABasicAnimation(keyPath: "transform.translation.x")
-                translation.fromValue = self.parent.navigationDirection * Theme.Spacing.md
-                translation.toValue = 0
-                translation.duration = Theme.Animation.pageSwitch
-                translation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                scrollView.layer?.add(translation, forKey: "note-switch-translation")
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = Theme.Animation.pageSwitch
-                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    scrollView.animator().alphaValue = 1
-                }
-            }
-        }
-
-        /// The caret and selection wear the note's own color: the tint is the note's identity, and
-        /// a system-blue caret on a red note reads as a different app's text field.
         func applyTint() {
-            guard let textView else { return }
-            let accent = parent.tint.map { NSColor(Theme.Colors.noteTintAccent($0)) }
-            textView.insertionPointColor = accent ?? .textInsertionPointColor
-            textView.selectedTextAttributes = [
-                .backgroundColor: accent?.withAlphaComponent(0.35) ?? .selectedTextBackgroundColor
-            ]
+            textView?.applyNoteSelection(parent.showsTint ? parent.tint : nil)
         }
 
-        /// Untinted paper takes its own blue rules and red margin; a tinted Note gets neutral rules and a tinted margin.
         func applyBackground() {
             guard let textView = textView as? NoteTextView else { return }
-            let ink: NotePaperInk? =
-                switch parent.background {
-                case .plain, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
-                case .linedPaper:
-                    if let tint = parent.tint {
-                        NotePaperInk(
-                            rule: NSColor(Theme.Colors.notePaperTintedRule),
-                            margin: NSColor(Theme.Colors.notePaperTintedMargin(tint)))
-                    } else {
-                        NotePaperInk(
-                            rule: NSColor(Theme.Colors.notePaperRule),
-                            margin: NSColor(Theme.Colors.notePaperMargin))
-                    }
-                }
             if let manager = textView.layoutManager as? NoteLayoutManager,
                manager.showsTextShadow != parent.showsTextShadow {
                 manager.showsTextShadow = parent.showsTextShadow
                 textView.needsDisplay = true
             }
-            textView.setPaperInk(ink)
+            textView.drawsRules = parent.background == .linedPaper
             refreshScroller()
         }
 
@@ -635,9 +657,6 @@ struct NoteMarkdownEditor: NSViewRepresentable {
 
         func navigate(_ direction: NoteNavigationDirection) {
             parent.onNavigate(direction)
-            DispatchQueue.main.async { [weak textView] in
-                textView?.window?.makeFirstResponder(textView)
-            }
         }
 
         /// Styling lives in the text storage's *attributes*, never in temporary layout-manager
@@ -989,11 +1008,8 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             layout.ensureLayout(for: container)
             let contentHeight = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
                 + textView.textContainerInset.height * 2
-            fitHeight(contentHeight, in: scrollView)
             let needsScroller = contentHeight > scrollView.contentView.bounds.height + 0.5
-            // A ruled page must cover the whole viewport even when the text is shorter than it.
-            let minimumHeight = (textView as? NoteTextView)?.isRuled == true
-                ? scrollView.contentView.bounds.height : 0
+            let minimumHeight = scrollView.contentView.bounds.height
             if textView.minSize.height != minimumHeight {
                 textView.minSize = NSSize(width: 0, height: minimumHeight)
                 textView.sizeToFit()
@@ -1091,7 +1107,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
 /// Draws the block fills a note's Markdown implies — the fenced-code panel, the blockquote bar and
 /// the horizontal rule. They are painted behind the text instead of inserted into it, so the note's
 /// source stays exactly the Markdown the user typed.
-private final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+private final class NoteLayoutManager: NSLayoutManager {
     enum Decoration {
         case codeBlock(NSRange)
         case quoteBar(NSRange)
@@ -1120,8 +1136,6 @@ private final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate 
 
     var decorations: [Decoration] = []
     var checkboxes: [Checkbox] = []
-    /// Space after every line fragment; nonzero only on a ruled page, and never an attribute in the storage.
-    var paperLineSpacing: CGFloat = 0
     var showsTextShadow = false
 
     // Draw the halo without mutating text storage, selections or copied text.
@@ -1136,28 +1150,6 @@ private final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate 
         context.restoreGState()
     }
 
-    override init() {
-        super.init()
-        delegate = self
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        delegate = self
-    }
-
-    // Grows only the fragment, not its used rect, so the caret and selection keep the text's own height.
-    func layoutManager(
-        _ layoutManager: NSLayoutManager,
-        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
-        lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
-        baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer,
-        forGlyphRange glyphRange: NSRange
-    ) -> Bool {
-        guard paperLineSpacing > 0 else { return false }
-        lineFragmentRect.pointee.size.height += paperLineSpacing
-        return true
-    }
     /// Cleared list dashes, each drawn as a filled disc in the slot the dash left behind.
     var bullets: [NSRange] = []
     /// Breathing room between the todo box and the character slot kerned out for it.
@@ -1332,42 +1324,14 @@ private final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate 
 @MainActor
 private final class NoteScrollView: NSScrollView {
     var layoutHandler: (() -> Void)?
-    var navigationHandler: ((NoteNavigationDirection) -> Void)?
-    private var swipe = NoteSwipeTracker()
 
-    // Responsive scrolling hands this method only a gesture's first event; the swipe needs them all.
+    // Keep subsequent scroll events on the same AppKit dispatch path as the first.
     override class var isCompatibleWithResponsiveScrolling: Bool { false }
 
     override func layout() {
         super.layout()
         layoutHandler?()
     }
-
-    override func scrollWheel(with event: NSEvent) {
-        // A notched wheel has no gesture to read, so it stays the ordinary scroll it always was.
-        guard event.hasPreciseScrollingDeltas else { return super.scrollWheel(with: event) }
-        let outcome = swipe.handle(
-            phase: Self.swipePhase(of: event), deltaX: event.scrollingDeltaX,
-            deltaY: event.scrollingDeltaY, isDirectionInverted: event.isDirectionInvertedFromDevice)
-        if !outcome.consumesEvent { super.scrollWheel(with: event) }
-        if let direction = outcome.navigation { navigationHandler?(direction) }
-    }
-
-    private static func swipePhase(of event: NSEvent) -> NoteSwipePhase {
-        if event.momentumPhase != [] { return .momentum }
-        let phase = event.phase
-        if phase.contains(.began) { return .began }
-        if phase.contains(.ended) { return .ended }
-        if phase.contains(.cancelled) { return .cancelled }
-        if phase.contains(.changed) || phase.contains(.stationary) { return .changed }
-        return .idle
-    }
-}
-
-/// The two inks a ruled page is drawn in; its fill belongs to the window surface behind the text.
-struct NotePaperInk: Equatable {
-    let rule: NSColor
-    let margin: NSColor
 }
 
 /// Where a ruled page's rules fall, measured from the editor's real line fragments.
@@ -1375,15 +1339,15 @@ struct NotePaperInk: Equatable {
 enum NotePaperLayout {
     static var bodyFont: NSFont { .preferredFont(forTextStyle: .body) }
 
-    /// One rule `ruleDepth` below each line's own baseline (a heading widens its row), then body-height rows below the text.
+    static var marginX: CGFloat { Theme.Spacing.xxl - NotePaperRules.marginGap }
+
+    /// Follow TextKit's existing rows, including wrapped text and larger headings.
     static func ruleOffsets(in rect: NSRect, of textView: NSTextView) -> [CGFloat] {
         guard let layout = textView.layoutManager, let container = textView.textContainer
         else { return [] }
         let font = bodyFont
         let origin = textView.textContainerOrigin
-        let depth = NotePaperRules.ruleDepth(descent: -font.descender)
-        let rowHeight = NotePaperRules.rowHeight(lineHeight: layout.defaultLineHeight(for: font))
-        let bodyBaseline = layout.defaultBaselineOffset(for: font)
+        let rowHeight = layout.defaultLineHeight(for: font)
         let pad = rowHeight
         var rules: [CGFloat] = []
         var continuationTop = origin.y
@@ -1392,16 +1356,15 @@ enum NotePaperLayout {
             let area = rect.offsetBy(dx: -origin.x, dy: -origin.y).insetBy(dx: 0, dy: -pad)
             let glyphs = layout.glyphRange(forBoundingRect: area, in: container)
             if glyphs.length > 0 {
-                layout.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, range, _ in
-                    let baseline = fragment.minY + layout.location(forGlyphAt: range.location).y
-                    rules.append(origin.y + baseline + depth)
+                layout.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, _, _ in
+                    rules.append(origin.y + fragment.maxY)
                 }
             }
             continuationTop += layout.lineFragmentRect(
                 forGlyphAt: glyphCount - 1, effectiveRange: nil).maxY
         }
         rules += NotePaperRules.continuationRules(
-            firstRuleY: continuationTop + bodyBaseline + depth, rowHeight: rowHeight,
+            firstRuleY: continuationTop + rowHeight, rowHeight: rowHeight,
             minY: rect.minY - pad, maxY: rect.maxY + pad)
         return rules.filter { $0 >= rect.minY - pad && $0 <= rect.maxY + pad }
     }
@@ -1409,55 +1372,21 @@ enum NotePaperLayout {
 
 @MainActor
 private final class NoteTextView: NSTextView {
-    private(set) var paperInk: NotePaperInk?
-    /// Half the paper inset widens both sides and the origin moves right by the other half, so only the left edge moves.
-    private var paperShift: CGFloat = 0
-    var isRuled: Bool { paperInk != nil }
-
-    override var textContainerOrigin: NSPoint {
-        let origin = super.textContainerOrigin
-        return NSPoint(x: origin.x + paperShift, y: origin.y)
-    }
-
-    func setPaperInk(_ ink: NotePaperInk?) {
-        guard ink != paperInk else { return }
-        let wasRuled = isRuled
-        paperInk = ink
-        if wasRuled != isRuled {
-            let base = textContainerInset.width - paperShift
-            paperShift = isRuled ? NotePaperRules.leadingInset(textInset: base) / 2 : 0
-            textContainerInset = NSSize(width: base + paperShift, height: textContainerInset.height)
-            if let textContainer, textContainer.widthTracksTextView {
-                textContainer.size.width = max(0, bounds.width - textContainerInset.width * 2)
-            }
-            invalidateTextContainerOrigin()
-            (layoutManager as? NoteLayoutManager)?.paperLineSpacing =
-                isRuled ? NotePaperRules.extraLineSpacing : 0
-            if let layoutManager {
-                layoutManager.invalidateLayout(
-                    forCharacterRange: NSRange(location: 0, length: (string as NSString).length),
-                    actualCharacterRange: nil)
-            }
-        }
-        needsDisplay = true
+    var drawsRules = false {
+        didSet { if oldValue != drawsRules { needsDisplay = true } }
     }
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let ink = paperInk else { return }
+        guard drawsRules else { return }
         let scale = window?.backingScaleFactor ?? 2
         let stroke = NotePaperRules.strokeWidth(scale: scale)
-        ink.rule.setFill()
+        NSColor(Theme.Colors.notePaperRule).setFill()
         for y in NotePaperLayout.ruleOffsets(in: rect, of: self) {
             let snapped = NotePaperRules.snapped(y, scale: scale)
             NSRect(x: rect.minX, y: snapped - stroke / 2, width: rect.width, height: stroke)
                 .fill(using: .sourceOver)
         }
-        ink.margin.setFill()
-        NSRect(
-            x: NotePaperRules.marginX(scale: scale) - stroke / 2, y: rect.minY,
-            width: stroke, height: rect.height
-        ).fill(using: .sourceOver)
     }
     var markdownCommandHandler: ((NoteMarkdownCommand) -> Void)?
     var blockFormatHandler: ((NoteBlockFormat) -> Void)?
@@ -1477,7 +1406,7 @@ private final class NoteTextView: NSTextView {
         super.viewDidMoveToWindow()
         guard let window else { return }
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.window === window else { return }
+            guard let self, self.isEditable, let window, self.window === window else { return }
             window.makeFirstResponder(self)
         }
     }
@@ -1505,7 +1434,37 @@ private final class NoteTextView: NSTextView {
         return true
     }
 
+    weak var noteFocus: NoteEditorFocus?
+
+    private var atStart: Bool {
+        !hasMarkedText() && selectedRange() == NSRange(location: 0, length: 0)
+    }
+
+    override func moveUp(_ sender: Any?) {
+        let caret = selectedRange()
+        if !hasMarkedText(), caret.length == 0, let noteFocus, let layoutManager,
+           caret.location == 0 || onFirstLine(caret.location, layout: layoutManager) {
+            noteFocus.enterTitle()
+            return
+        }
+        super.moveUp(sender)
+    }
+
+    private func onFirstLine(_ location: Int, layout: NSLayoutManager) -> Bool {
+        guard layout.numberOfGlyphs > 0 else { return false }
+        var range = NSRange()
+        layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &range)
+        let end = NSMaxRange(layout.characterRange(forGlyphRange: range, actualGlyphRange: nil))
+        return location < end || (location == end && end == string.utf16.count && !string.hasSuffix("\n"))
+    }
+
+    override func moveLeft(_ sender: Any?) {
+        if atStart, let noteFocus { noteFocus.enterTitle(); return }
+        super.moveLeft(sender)
+    }
+
     override func deleteBackward(_ sender: Any?) {
+        if atStart, let noteFocus { noteFocus.enterTitle(); return }
         if deleteHandler?() == true { return }
         super.deleteBackward(sender)
     }

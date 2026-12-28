@@ -156,10 +156,14 @@ final class NoteStore: ObservableObject {
     private let initialAppearance: NoteAppearance
     @Published private var appearances: [String: NoteAppearance]
     private var appearance: NoteAppearance {
-        guard let id = selectedID else { return initialAppearance }
+        selectedID.map(appearance(for:)) ?? initialAppearance
+    }
+
+    func appearance(for id: UUID) -> NoteAppearance {
         return appearances[id.uuidString] ?? initialAppearance
     }
     var windowTransparency: Double { NoteAppearance.clamped(appearance.transparency) }
+    var tintStrength: Double { appearance.glassStrength }
     var backgroundStyle: NoteBackgroundStyle { appearance.background }
     var preferredPaper: NoteBackgroundStyle { appearance.paper.isPaper ? appearance.paper : .linedPaper }
     @Published private(set) var selectedID: UUID? {
@@ -292,6 +296,11 @@ final class NoteStore: ObservableObject {
         updateAppearance { $0.transparency = NoteAppearance.clamped(value) }
     }
 
+    func setTintStrength(_ value: Double) {
+        guard backgroundStyle == .plain, value.isFinite else { return }
+        updateAppearance { $0.tintStrength = NoteAppearance.snappedStrength(value) }
+    }
+
     func setBackgroundStyle(_ style: NoteBackgroundStyle) {
         updateAppearance {
             $0.background = style
@@ -301,12 +310,18 @@ final class NoteStore: ObservableObject {
 
     @discardableResult
     func selectAdjacent(_ direction: NoteNavigationDirection) -> SpotterNote? {
+        guard let note = adjacentNote(direction, wrapping: true) else { return nil }
+        selectedID = note.id
+        return note
+    }
+
+    func adjacentNote(_ direction: NoteNavigationDirection, wrapping: Bool = false) -> SpotterNote? {
         guard !notes.isEmpty else { return nil }
         let current = notes.firstIndex { $0.id == selectedID } ?? 0
         let offset = direction == .previous ? -1 : 1
-        let next = (current + offset + notes.count) % notes.count
-        selectedID = notes[next].id
-        return notes[next]
+        let next = current + offset
+        guard wrapping || notes.indices.contains(next) else { return nil }
+        return notes[(next + notes.count) % notes.count]
     }
 
     func updateSelectedContent(_ content: String) {

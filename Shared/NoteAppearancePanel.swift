@@ -3,196 +3,232 @@ import SwiftUI
 /// One live editor for the selected page, hosted in a popover on Mac and a sheet on iOS.
 struct NoteAppearancePanel: View {
     @ObservedObject var store: NoteStore
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if os(macOS)
-    @AppStorage("note.auto-highlight") private var autoHighlight = true
-    @AppStorage("note.auto-height") private var automaticHeight = true
-    #else
-    @State private var contentHeight: CGFloat = 386
-    #endif
-
     private var style: NoteBackgroundStyle { store.backgroundStyle }
     private var tint: NoteTint? { store.selectedNote?.tint }
 
-    var body: some View {
-        #if os(macOS)
-        controls
-            .frame(width: 340)
-            .fixedSize(horizontal: false, vertical: true)
-        #else
-        ScrollView {
-            controls
-                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
-                    contentHeight = $0
-                }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents([.height(contentHeight), .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackgroundInteraction(.enabled(upThrough: .height(contentHeight)))
-        #endif
-    }
-
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Appearance").font(.headline)
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold))
-                        .frame(width: 20, height: 20)
-                }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-                .accessibilityLabel("Done")
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Background").font(.subheadline.weight(.medium))
-                HStack(alignment: .top, spacing: 12) {
-                    choice(.plain, "Translucent")
-                    choice(.transparent, "Clear")
-                    choice(store.preferredPaper, "Notebook")
-                }
-            }
-            if style == .plain {
-                VStack(spacing: 4) {
-                    HStack {
-                        Text("Transparency").font(.subheadline.weight(.medium))
-                        Spacer()
-                        Text(store.windowTransparency, format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Slider(value: Binding(
-                        get: { store.windowTransparency },
-                        set: { store.setWindowTransparency(($0 * 100).rounded() / 100) }),
-                        in: 0...0.95)
-                        .accessibilityLabel("Transparency")
-                        .accessibilityValue(Text(store.windowTransparency, format: .percent.precision(.fractionLength(0))))
-                }
-            } else if style.isPaper {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Paper").font(.subheadline.weight(.medium))
-                    Picker("Paper", selection: Binding(get: { store.preferredPaper }, set: store.setBackgroundStyle)) {
-                        Text("Blank").tag(NoteBackgroundStyle.blankPaper)
-                        Text("Lined").tag(NoteBackgroundStyle.linedPaper)
-                        Text("Dots").tag(NoteBackgroundStyle.dottedPaper)
-                        Text("Grid").tag(NoteBackgroundStyle.gridPaper)
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-                }
-            }
-            if style != .transparent {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tint").font(.subheadline.weight(.medium))
-                    HStack(spacing: 0) {
-                        swatch(nil)
-                        ForEach(NoteTint.selectable, id: \.self) { swatch($0) }
-                        ColorPicker("Custom Tint", selection: Binding(
-                            get: { tint?.swatch ?? Color.accentColor },
-                            set: { color in
-                                let rgb = color.resolve(in: environment)
-                                func byte(_ v: Float) -> UInt8 { UInt8(clamping: Int((v * 255).rounded())) }
-                                setTint(.custom(byte(rgb.red), byte(rgb.green), byte(rgb.blue)))
-                            }), supportsOpacity: false)
-                            .labelsHidden()
-                            #if os(macOS)
-                            .controlSize(.small)
-                            .frame(width: 44)
-                            #endif
-                            .frame(minHeight: 38)
-                            .overlay {
-                                if let tint, !NoteTint.selectable.contains(tint) {
-                                    #if os(macOS)
-                                    Capsule().strokeBorder(Color.accentColor, lineWidth: 2)
-                                        .frame(width: 45, height: 27).allowsHitTesting(false)
-                                    #else
-                                    selectionRing.allowsHitTesting(false)
-                                    #endif
-                                }
-                            }
-                    }
-                }
-            }
-            #if os(macOS)
-            Divider()
-            Toggle(isOn: $autoHighlight) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Auto Highlight")
-                    Text("Increase contrast on hover").font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .toggleStyle(.switch)
-            .accessibilityLabel("Auto Highlight")
-            .accessibilityHint("Increase contrast on hover")
-            Toggle(isOn: $automaticHeight) {
-                Text("Auto-Size Window Height").frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .toggleStyle(.switch)
-            #endif
-        }
-        .padding(20)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: style)
-    }
-
-    private func choice(_ option: NoteBackgroundStyle, _ title: LocalizedStringKey) -> some View {
-        let selected = style == option
-        return Button {
-            store.setBackgroundStyle(option)
-        } label: {
-            VStack(spacing: 8) {
-                AppearanceThumbnail(style: option)
-                    .frame(maxWidth: .infinity).frame(height: 66)
-                    .clipShape(.rect(cornerRadius: 11))
-                    .overlay {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 13).inset(by: -2)
-                                .stroke(Color.accentColor, lineWidth: 2)
-                        }
-                    }
-                Text(title).font(.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
+    var body: some View { controls }
 
     private func setTint(_ value: NoteTint?) {
+        guard style == .plain else { return }
         guard let id = store.selectedID else { return }
         store.setTint(value, for: id)
     }
 
-    private var selectionRing: some View {
-        Circle().strokeBorder(Color.accentColor, lineWidth: 2).frame(width: 31, height: 31)
+    private var customColor: Binding<Color> {
+        Binding(
+            get: { tint?.swatch ?? Color.accentColor },
+            set: { color in
+                let rgb = color.resolve(in: environment)
+                func byte(_ v: Float) -> UInt8 { UInt8(clamping: Int((v * 255).rounded())) }
+                setTint(.custom(byte(rgb.red), byte(rgb.green), byte(rgb.blue)))
+            })
     }
 
-    private func swatch(_ value: NoteTint?) -> some View {
-        Button { setTint(value) } label: {
-            ZStack {
-                Circle().fill(value?.swatch ?? .white)
-                    .overlay { Circle().strokeBorder(.black.opacity(0.12), lineWidth: 0.7) }
-                    .frame(width: 23, height: 23)
-                if value == nil {
-                    Image(systemName: "line.diagonal").font(.caption).foregroundStyle(.gray)
+    static let tintAnimation = Animation.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22)
+    private static let capsuleAnimation = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
+    private static let sliderAnimation = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
+
+    private var showsStrength: Bool { tint != nil && tint != .custom(255, 255, 255) }
+
+    // Animate the actual space below the palette so the action rows follow the slider.
+    private struct SliderReveal: ViewModifier, Animatable {
+        nonisolated var progress: CGFloat
+        nonisolated var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            #if os(iOS)
+            content
+                .frame(height: 44)
+                .frame(height: 44 * progress, alignment: .bottom)
+                .clipped()
+                .opacity(progress)
+            #else
+            content
+                .frame(height: 20)
+                .padding(.top, 20)
+                .frame(height: 40 * progress, alignment: .bottom)
+                .clipped()
+                .opacity(progress)
+            #endif
+        }
+    }
+
+    private static let colors: [(tint: NoteTint, color: Color)] = [
+        (.red, Color(red: 1, green: 69/255, blue: 69/255)),
+        (.orange, Color(red: 252/255, green: 140/255, blue: 15/255)),
+        (.yellow, Color(red: 1, green: 212/255, blue: 19/255)),
+        (.green, Color(red: 56/255, green: 218/255, blue: 100/255)),
+        (.mint, Color(red: 10/255, green: 243/255, blue: 1)),
+        (.blue, Color(red: 10/255, green: 153/255, blue: 1)),
+        (.purple, Color(red: 173/255, green: 73/255, blue: 250/255))
+    ]
+
+    private var controls: some View {
+        VStack(spacing: 20) {
+            HStack(spacing: 12) {
+                preview(.plain, "Translucent") {
+                    Color(white: 0.60).opacity(0.32)
+                        .glassEffect(.regular, in: Self.card)
+                        .overlay {
+                            LinearGradient(colors: [.black.opacity(0.60), .black.opacity(0.20)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
                 }
-                if tint == value { selectionRing }
+                .contextMenu {
+                    Button("Clear") { store.setBackgroundStyle(.transparent) }
+                }
+                preview(.linedPaper, "Lined") {
+                    Canvas { context, size in
+                        // Four half-point rules span 44 points from the first center to the last.
+                        for row in 0..<4 {
+                            let y = 10 + CGFloat(row) * 44 / 3
+                            let rule = CGRect(x: 0, y: y - 0.25, width: size.width, height: 0.5)
+                            context.fill(Path(rule), with: .color(.black.opacity(0.20)))
+                        }
+                        let margin = CGRect(x: 19.5, y: 0, width: 1, height: size.height)
+                        context.fill(Path(margin), with: .color(Color(red: 219/255, green: 42/255, blue: 10/255)))
+                    }.background(.white)
+                }
+                preview(.blankPaper, "Blank") {
+                    Color(red: 1, green: 236/255, blue: 213/255)
+                        .overlay { Self.paperGrain.opacity(0.09) }
+                        .overlay { Self.card.strokeBorder(.white.opacity(0.04), lineWidth: 4).blur(radius: 2) }
+                }
+                .contextMenu {
+                    Button("Dots") { store.setBackgroundStyle(.dottedPaper) }
+                    Button("Grid") { store.setBackgroundStyle(.gridPaper) }
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 38)
+            if style == .plain {
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        swatch(nil, .white)
+                        ForEach(Self.colors, id: \.tint) { item in
+                            swatch(item.tint, item.color)
+                        }
+                        let customSelected = tint.map { value in !Self.colors.contains { $0.tint == value } } ?? false
+                        swatchShape(AngularGradient(colors: [.blue, .purple, .red, .yellow, .green, .cyan, .blue],
+                                                    center: .center), selected: customSelected)
+                            .overlay {
+                                ColorPicker("Custom Tint", selection: customColor, supportsOpacity: false)
+                                    .labelsHidden().opacity(0.02)
+                            }
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                            .accessibilityAddTraits(customSelected ? .isSelected : [])
+                    }
+                    .animation(reduceMotion ? nil : Self.capsuleAnimation, value: tint)
+                    HStack(spacing: 8) {
+                        Image(systemName: "paintbrush.fill").frame(width: 32, alignment: .leading)
+                        Slider(value: Binding(get: { store.tintStrength * 100 },
+                                              set: { store.setTintStrength($0 / 100) }),
+                               in: 10...100, step: 10)
+                            .accessibilityLabel("Tint")
+                            .tint(tint?.swatch ?? .primary)
+                        Text("\(Int((store.tintStrength * 100).rounded()))")
+                            .bold().monospacedDigit().frame(width: 32, alignment: .trailing)
+                    }
+                    .transaction { $0.animation = nil }
+                    .modifier(SliderReveal(progress: showsStrength ? 1 : 0))
+                    .animation(reduceMotion ? nil : Self.sliderAnimation, value: showsStrength)
+                    .allowsHitTesting(showsStrength)
+                    .accessibilityHidden(!showsStrength)
+                    .disabled(!showsStrength)
+                }
+            }
+        }
+    }
+
+    private var check: some View {
+        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
+    }
+
+    private static let card = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+    // Reuse the same grain whenever the panel redraws.
+    private static let paperGrain: Image = {
+        let width = 176, height = 128
+        let pixels = Data((0..<(width * height)).map { _ in UInt8.random(in: 70...180) })
+        let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+                            bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                            bitmapInfo: [], provider: CGDataProvider(data: pixels as CFData)!,
+                            decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+        return Image(decorative: image, scale: 2)
+    }()
+
+    private func preview<Content: View>(_ option: NoteBackgroundStyle, _ title: LocalizedStringKey,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        Button { store.setBackgroundStyle(option) } label: {
+            content()
+                .frame(width: 88, height: 64)
+                .clipShape(Self.card)
+                .overlay {
+                    if option == .plain {
+                        Self.card.strokeBorder(.black.opacity(0.32), lineWidth: 0.5)
+                    }
+                }
+                .background {
+                    Canvas { context, size in
+                        // Leave room outside the card for the two soft shadow layers.
+                        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 24, dy: 24)
+                        let path = Self.card.path(in: rect)
+                        context.drawLayer { layer in
+                            layer.addFilter(.blur(radius: 5))
+                            layer.translateBy(x: 0, y: 4)
+                            layer.fill(path, with: .color(.black.opacity(0.10)))
+                        }
+                        if option == .plain {
+                            context.addFilter(.blur(radius: 7.5))
+                            context.translateBy(x: 0, y: 8)
+                            context.fill(path, with: .color(.black.opacity(0.04)))
+                        }
+                    }
+                    .padding(-24)
+                    .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if style == option {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 20, height: 20)
+                            .background(.white, in: Circle())
+                            .padding(6)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(style == option ? .isSelected : [])
+        .help(Text(title))
+    }
+
+    private func swatchShape(_ fill: some ShapeStyle, selected: Bool) -> some View {
+        Capsule()
+            .fill(fill)
+            .overlay { Capsule().strokeBorder(.black.opacity(0.09), lineWidth: 2) }
+            .frame(width: selected ? 48 : 24, height: 24)
+            .overlay { if selected { check.transition(.identity) } }
+            #if os(iOS)
+            .frame(height: 44)
             .contentShape(Rectangle())
+            #endif
+    }
+
+    private func swatch(_ value: NoteTint?, _ color: Color) -> some View {
+        Button { setTint(value) } label: {
+            swatchShape(color, selected: tint == value)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(LocalizedStringKey(value?.displayName ?? "No Color")))
         .accessibilityAddTraits(tint == value ? .isSelected : [])
     }
+
 }
 
 extension NoteTint {
@@ -210,55 +246,6 @@ extension NoteTint {
         case .custom(let r, let g, let b):
             Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
         }
-    }
-}
-
-/// The same small coastal scene under each sample makes the three materials comparable.
-private struct AppearanceThumbnail: View {
-    let style: NoteBackgroundStyle
-
-    var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.38, green: 0.72, blue: 0.96),
-                                    Color(red: 0.98, green: 0.96, blue: 0.86)],
-                           startPoint: .top, endPoint: .init(x: 0.5, y: 0.62))
-            Canvas { context, size in
-                let w = size.width, horizon = size.height * 0.62
-                for x in [CGFloat(0.05), 0.22, 0.84, 1.0] {
-                    let r = x == 0.22 || x == 0.84 ? 9.0 : 16.0
-                    context.fill(Path(ellipseIn: CGRect(x: x * w - r, y: horizon - 2 * r, width: 2 * r, height: 2 * r)),
-                                 with: .color(.white.opacity(0.8)))
-                }
-                context.fill(Path(CGRect(x: 0, y: horizon, width: w, height: size.height - horizon)),
-                             with: .linearGradient(Gradient(colors: [.cyan, .blue]), startPoint: .init(x: 0, y: horizon),
-                                                   endPoint: .init(x: 0, y: size.height)))
-                for i in 0..<24 {
-                    context.fill(Path(CGRect(x: CGFloat(i * 31 % 100) * w / 100, y: horizon + CGFloat(i * 7 % 24),
-                                             width: CGFloat(i % 8 + 3), height: 0.8)), with: .color(.white.opacity(0.6)))
-                }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Capsule().frame(width: 21, height: 3)
-                ForEach(0..<3, id: \.self) { _ in
-                    Capsule().frame(width: 31, height: 2).opacity(0.65)
-                }
-            }
-            .foregroundStyle(Color(red: 0.15, green: 0.24, blue: 0.33))
-            .frame(width: 50, height: 42)
-            .background {
-                if style.isPaper {
-                    RoundedRectangle(cornerRadius: 5).fill(Color(red: 1, green: 0.95, blue: 0.82))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(.brown).frame(width: 3).padding(.leading, 2)
-                        }
-                        .shadow(color: .black.opacity(0.24), radius: 3, y: 3)
-                } else if style == .plain {
-                    Color.white.opacity(0.35).glassEffect(.regular, in: .rect(cornerRadius: 7))
-                }
-            }
-            .rotationEffect(.degrees(style.isPaper ? -9 : 0))
-        }
-        .accessibilityHidden(true)
     }
 }
 

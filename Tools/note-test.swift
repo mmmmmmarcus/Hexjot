@@ -358,9 +358,25 @@ struct NoteTests {
         check("new pages default to 42 percent transparency", 0.42, store.windowTransparency)
         store.setWindowTransparency(0.35)
         check("transparency supports individual percentages", 0.35, store.windowTransparency)
+        check("tint defaults to half strength", 0.5, store.tintStrength)
+        store.setTintStrength(2)
+        check("tint is capped at full strength", 1, store.tintStrength)
+        store.setTintStrength(-1)
+        check("tint starts at ten percent", 0.1, store.tintStrength)
+        for step in 1...10 {
+            let strength = Double(step) / 10
+            store.setTintStrength(strength)
+            check("glass tint step \(step)", strength, store.tintStrength)
+        }
+        check("old slider values snap on read", 0.2, NoteAppearance.snappedStrength(0.19))
+        store.setTintStrength(0.71)
+        check("tint does not change transparency", 0.35, store.windowTransparency)
+        check("tint strength stays out of cloud notes", 0, store.syncSnapshot.notes.count)
         check("background defaults to plain", NoteBackgroundStyle.plain, store.backgroundStyle)
         store.setBackgroundStyle(.linedPaper)
         check("background switches to lined paper", NoteBackgroundStyle.linedPaper, store.backgroundStyle)
+        store.setTintStrength(0.3)
+        check("paper preserves the snapped glass tint", 0.7, store.tintStrength)
         var titleChanges = 0
         store.onTitlesChanged = { titleChanges += 1 }
         store.setTitle("Persisted", for: store.selectedID!)
@@ -390,9 +406,11 @@ struct NoteTests {
         check("persist content", "# Persisted\nBody", reopened.selectedNote?.content)
         check("persist title", "Persisted", reopened.selectedNote?.title)
         check("persist Emoji", "📌", reopened.selectedNote?.emoji)
+        check("tint strength persists", 0.7, reopened.tintStrength)
         check("window transparency persists", 0.35, reopened.windowTransparency)
         check("background style persists", NoteBackgroundStyle.linedPaper, reopened.backgroundStyle)
         reopened.select(reopened.notes[1])
+        check("page two keeps its own tint strength", 0.5, reopened.tintStrength)
         check("page two keeps its own transparency", 0.42, reopened.windowTransparency)
         check("page two keeps its own style", NoteBackgroundStyle.plain, reopened.backgroundStyle)
         reopened.setBackgroundStyle(.gridPaper)
@@ -436,7 +454,17 @@ struct NoteTests {
         check("a rule sits mid-gap below the descent", 5.0 as CGFloat, NotePaperRules.ruleDepth(descent: 3))
         check("a ruled row adds the paper spacing", 20.0 as CGFloat, NotePaperRules.rowHeight(lineHeight: 16))
 
+        let pages: [NotePageID] = [.settings] + pageIDs.map(NotePageID.note)
+        check("settings precedes the first note", .settings, pages[1].neighbor(.previous, in: pages))
+        check("swiping forward from settings opens note one", pages[1], pages[0].neighbor(.next, in: pages))
+        check("no page before settings", nil, pages[0].neighbor(.previous, in: pages))
+        check("no page past the last note", nil, pages[6].neighbor(.next, in: pages))
+        check("the last note can go back", pages[5], pages[6].neighbor(.previous, in: pages))
+        check("no stored note before the first note", nil, reopened.adjacentNote(.previous)?.id)
+        check("swipe forward from first", pageIDs[1], reopened.adjacentNote(.next)?.id)
         check("previous wraps to six", pageIDs[5], reopened.selectAdjacent(.previous)?.id)
+        check("no swipe after the last note", nil, reopened.adjacentNote(.next)?.id)
+        check("swipe back from last", pageIDs[4], reopened.adjacentNote(.previous)?.id)
         check("next wraps to one", pageIDs[0], reopened.selectAdjacent(.next)?.id)
         reopened.select(reopened.notes[1])
         reopened.setTint(.blue, for: pageIDs[1])
@@ -923,11 +951,13 @@ struct NoteTests {
 
         // One sideways scroll gesture over the editor changes the Note at most once.
         typealias SwipeEvent = (phase: NoteSwipePhase, x: Double, y: Double)
-        func swipe(_ events: [SwipeEvent], inverted: Bool = true, tracker: NoteSwipeTracker = NoteSwipeTracker())
+        func swipe(_ events: [SwipeEvent], inverted: Bool = true, interval: Double = 0.016,
+                   tracker: NoteSwipeTracker = NoteSwipeTracker())
             -> (fired: [NoteNavigationDirection], consumed: [Bool], tracker: NoteSwipeTracker) {
             var tracker = tracker
-            let outcomes = events.map {
-                tracker.handle(phase: $0.phase, deltaX: $0.x, deltaY: $0.y, isDirectionInverted: inverted)
+            let outcomes = events.enumerated().map { index, event in
+                tracker.handle(phase: event.phase, deltaX: event.x, deltaY: event.y, isDirectionInverted: inverted,
+                               time: Double(index) * interval, width: 500)
             }
             return (outcomes.compactMap(\.navigation), outcomes.map(\.consumesEvent), tracker)
         }
@@ -945,12 +975,23 @@ struct NoteTests {
             [NoteNavigationDirection.previous], swipe(leftSwipe, inverted: false).fired)
         check("travel after the change never changes the Note again", [NoteNavigationDirection.next],
             swipe([(.began, -3, 0), (.changed, -60, 0), (.changed, -200, 0), (.changed, -400, 0), (.ended, 0, 0)]).fired)
-        check("the change fires on the event that crosses the threshold", [NoteNavigationDirection.next],
+        check("crossing the threshold previews without committing", [NoteNavigationDirection](),
             swipe([(.began, -4, 0), (.changed, -(NoteSwipeTracker.fireDistance - 4), 0)]).fired)
         check("a nudge short of the threshold changes nothing", [NoteNavigationDirection](),
             swipe([(.began, -4, 0), (.changed, -(NoteSwipeTracker.fireDistance - 5), 0), (.ended, 0, 0)]).fired)
         check("a swipe that returns to where it began changes nothing", [NoteNavigationDirection](),
             swipe([(.began, -5, 0), (.changed, -25, 0), (.changed, 25, 0), (.changed, -8, 0), (.ended, 0, 0)]).fired)
+        let held = swipe([(.began, -5, 0), (.changed, -180, 0)])
+        check("drag tracks net travel", -185, held.tracker.horizontalTravel)
+        check("a long drag waits for release", [NoteNavigationDirection](), held.fired)
+        check("cancel discards the preview", [NoteNavigationDirection](),
+            swipe([(.cancelled, 0, 0)], tracker: held.tracker).fired)
+        check("slow release below 20 percent returns to the original", [NoteNavigationDirection](),
+            swipe([(.began, -5, 0), (.changed, -94, 0), (.ended, 0, 0)], interval: 0.4).fired)
+        check("slow release at 20 percent changes pages", [NoteNavigationDirection.next],
+            swipe([(.began, -5, 0), (.changed, -95, 0), (.ended, 0, 0)], interval: 0.4).fired)
+        check("fast reversal cancels despite distance", [NoteNavigationDirection](),
+            swipe([(.began, -5, 0), (.changed, -210, 0), (.changed, 24, 0), (.ended, 0, 0)]).fired)
         let flick = swipe(leftMomentum, tracker: swipe([(.began, -6, 0), (.changed, -20, 0), (.ended, 0, 0)]).tracker)
         check("momentum never completes a short flick", [NoteNavigationDirection](), flick.fired)
         check("momentum after a sideways swipe never scrolls the page", [true, true, true], flick.consumed)
@@ -962,7 +1003,12 @@ struct NoteTests {
             [false, false, false, false, false], verticalDrift.consumed)
         check("momentum after a vertical scroll still scrolls the page", [false, false, false],
             swipe(leftMomentum, tracker: verticalDrift.tracker).consumed)
-        check("a diagonal start is a vertical scroll", [NoteNavigationDirection](),
+        check("a tapered flick survives a stationary sample", [NoteNavigationDirection.next],
+            swipe([(.began, 0, 0), (.changed, -12, 0), (.changed, -19, 0), (.changed, -18, 0),
+                   (.changed, -3, 0), (.changed, 0, 0), (.ended, 0, 0)]).fired)
+        check("diagonal scrolling stays vertical", [NoteNavigationDirection](),
+            swipe([(.began, -4, -3), (.changed, -5, -9), (.changed, -120, 0), (.ended, 0, 0)]).fired)
+        check("a slight diagonal start can settle horizontally", [NoteNavigationDirection.next],
             swipe([(.began, -4, -3), (.changed, -120, 0), (.ended, 0, 0)]).fired)
         check("a new gesture after an ended one can change the Note again", [NoteNavigationDirection.next],
             swipe(leftSwipe, tracker: swipedLeft.tracker).fired)

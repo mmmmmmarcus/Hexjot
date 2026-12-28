@@ -1,13 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// Hexjot's Settings window: the global shortcut, iCloud sync and updates.
 struct SettingsView: View {
     @ObservedObject var hotKeys: HotKeyCenter
     @ObservedObject var sync: NoteCloudSyncManager
     @ObservedObject var updates: UpdateChecker
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Settings")
+                .font(.system(size: 24, weight: .bold))
+                .padding(.horizontal, Theme.Spacing.xxl)
+                .padding(.top, Theme.Spacing.xl)
+            preferences.scrollContentBackground(.hidden)
+        }
+        .padding(.top, Theme.Size.noteToolbarHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var preferences: some View {
         Form {
             Section("Shortcut") {
                 LabeledContent("Show or hide notes") {
@@ -34,7 +45,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Updates") {
+            Section {
                 LabeledContent("Version", value: updates.currentVersion)
                 HStack {
                     Text(updates.statusText)
@@ -49,11 +60,13 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("Check for updates automatically", isOn: $updates.checksAutomatically)
+            } header: {
+                Text("Updates")
+            } footer: {
+                ReplayOnboardingButton()
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

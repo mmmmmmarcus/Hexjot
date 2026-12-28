@@ -67,7 +67,8 @@ struct NoteView: View {
 
         var duration: TimeInterval {
             if atEdge { return 0.34 }
-            return (cancelled ? 0.19 : 0.32) * sqrt(cancelled ? fraction : 1 - fraction)
+            if cancelled { return 0.19 * sqrt(fraction) }
+            return (to == .settings ? 0.43 : 0.32) * sqrt(1 - fraction)
         }
 
         func progress(at date: Date) -> CGFloat {
@@ -101,7 +102,13 @@ struct NoteView: View {
         let d: CGFloat = travel < 0 ? 1 : -1
         let to = neighbor(d > 0 ? .next : .previous) ?? from
         let travelMagnitude = abs(travel)
-        let fraction = to == from ? 0.12 * travelMagnitude / (0.35 + travelMagnitude) : min(1, travelMagnitude)
+        var fraction = min(1, travelMagnitude)
+        if to == from {
+            fraction = 0.12 * travelMagnitude / (0.35 + travelMagnitude)
+        } else if to == .settings {
+            // Resist the initial pull into Settings, then catch up over a full swipe.
+            fraction *= 0.65 + 0.35 * fraction
+        }
         slide = Slide(from: from, to: to, direction: d, fraction: fraction)
     }
 

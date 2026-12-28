@@ -135,3 +135,9 @@ struct NoteSwipeTracker: Equatable, Sendable {
         return fingerTravelX < 0 ? .next : .previous
     }
 }
+
+enum HistoryScrub {
+    static func index(start: Int, translation: CGFloat, count: Int) -> Int {
+        max(0, min(count - 1, start + Int((translation / 14).rounded())))
+    }
+}

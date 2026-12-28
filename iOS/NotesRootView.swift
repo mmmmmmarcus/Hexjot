@@ -15,55 +15,79 @@ struct NotesRootView: View {
     @State private var pickingPhoto = false
     @State private var photos: [PhotosPickerItem] = []
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pendingAction: MobileNoteTools.Action?
+    @State private var pendingClear: SpotterNote?
+    @State private var pendingHistory = false
+    @State private var optionsHeight: CGFloat = 450
+
+    private var selection: Binding<UUID?> {
+        Binding(get: { isShowingSettings ? nil : store.selectedID }, set: { id in
+            if let note = store.notes.first(where: { $0.id == id }) {
+                store.select(note)
+            }
+            isShowingSettings = id == nil
+        })
+    }
+
+    private func open(_ action: MobileNoteTools.Action) {
+        switch action {
+        case .photo: pickingPhoto = true
+        case .file: pickingImage = true
+        case .find: store.findInPage()
+        case .search: isSearching = true
+        case .settings: isShowingSettings = true
+        }
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                SyncBanner(sync: sync, showSync: { isShowingSettings = true })
-                if let note = store.selectedNote {
-                    NoteTitleHeader(
-                        noteID: note.id, emoji: note.emoji, title: note.title,
-                        setEmoji: { store.setEmoji($0, for: note.id) },
-                        setTitle: { store.setTitle($0, for: note.id) },
-                        moveToBody: store.requestEditorFocus)
-                    // The tile lines up with the body text; the hover margin sits outside it.
-                    .padding(.horizontal, NotesTheme.Spacing.xxl - NoteTitleHeaderMetrics.hoverMargin)
-                    .padding(.top, NotesTheme.Spacing.xs)
-                    PageImages(store: store, note: note).padding(.horizontal, NotesTheme.Spacing.xxl)
-                    // One editor serves every Note, so a switch replaces its document in place.
-                    NoteTextEditor(
-                        text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
-                        noteID: note.id, tint: note.tint, background: store.backgroundStyle,
-                        noteOrder: store.notes.map(\.id), focusRequest: store.editorFocusRequest,
-                        positions: store.positions, findRequest: store.findRequest,
-                        onPage: { index in
-                            if store.notes.indices.contains(index) { store.select(store.notes[index]) }
-                        },
-                        onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
-                        onNavigate: { store.selectAdjacent($0) })
-                }
+        TabView(selection: selection) {
+            MobileSettingsView(sync: sync) { isShowingSettings = false }
+                .tag(nil as UUID?)
+            ForEach(store.notes) { note in
+                MobileNotePage(store: store, note: note,
+                               active: !isShowingSettings && store.selectedID == note.id)
+                    .tag(Optional(note.id))
             }
-            .background { noteSurface.ignoresSafeArea() }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Appearance", systemImage: "paintpalette") {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                        to: nil, from: nil, for: nil)
-                        showingAppearance = true
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .animation(reduceMotion ? nil : .snappy, value: selection.wrappedValue)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isShowingSettings {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID, select: store.select)
+                            .padding(.horizontal, 8)
+                            .glassEffect()
+                        Button("Note Options", systemImage: "ellipsis") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                            to: nil, from: nil, for: nil)
+                            showingAppearance = true
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                        .contextMenu { MobileNoteTools(action: open) }
                     }
-                    .labelStyle(.iconOnly)
-                }
-                ToolbarItem(placement: .principal) {
-                    NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID, select: store.select)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    NoteBarMenu(
-                        store: store, sync: sync, clear: { noteToClear = $0 },
-                        showSettings: { isShowingSettings = true }, showSearch: { isSearching = true },
-                        pickPhoto: { pickingPhoto = true }, pickFile: { pickingImage = true },
-                        showHistory: { showingHistory = true })
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    SyncBanner(sync: sync, showSync: { open(.settings) })
                 }
             }
+        }
+        // The page controller clips individual backgrounds at its safe-area bounds.
+        .background {
+            if isShowingSettings {
+                Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+            } else if let note = store.selectedNote {
+                NoteSurface(note: note, appearance: store.appearance(for: note.id))
+                    .ignoresSafeArea()
+            }
+        }
+        .background {
+            Button("Settings") { open(.settings) }
+                .keyboardShortcut(",", modifiers: .command)
+                .hidden()
         }
         .pageExtras(store: store, pickingImage: $pickingImage, showingHistory: $showingHistory)
         .photosPicker(isPresented: $pickingPhoto, selection: $photos, matching: .images)
@@ -84,45 +108,101 @@ struct NotesRootView: View {
             }
         }
         .clearNoteAlert($noteToClear, store: store)
-        .sheet(isPresented: $showingAppearance) {
-            NoteAppearancePanel(store: store)
+        .sheet(isPresented: $showingAppearance, onDismiss: {
+            if let action = pendingAction { open(action) }
+            pendingAction = nil
+            noteToClear = pendingClear
+            pendingClear = nil
+            if pendingHistory { showingHistory = true }
+            pendingHistory = false
+        }) {
+            ScrollView {
+                NoteOptionsPanel(store: store, clear: { pendingClear = $0 },
+                                 history: { pendingHistory = true },
+                                 tools: MobileNoteTools { action in
+                    pendingAction = action
+                    showingAppearance = false
+                })
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
+                    optionsHeight = $0
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .presentationDetents([.height(optionsHeight), .large])
+            .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $isShowingSettings) {
-            MobileSettingsView(sync: sync)
-        }
-        .sheet(isPresented: $isSearching) {
-            NoteSearchView(store: store)
-        }
+        .sheet(isPresented: $isSearching) { NoteSearchView(store: store) }
     }
+}
 
-    // A clear page reveals the app canvas. The system wallpaper isn't available
-    // behind an iOS window. Keep the text layer independent of material opacity.
-    private var noteSurface: some View {
-        let style = store.backgroundStyle
-        return ZStack {
+private struct MobileNotePage: View {
+    @ObservedObject var store: NoteStore
+    let note: SpotterNote
+    let active: Bool
+    @FocusState private var titleFocused: Bool
+    var body: some View {
+        let appearance = store.appearance(for: note.id)
+        let style = appearance.background
+        let tint = style == .plain ? note.tint : nil
+        let accent = tint.map { Color(uiColor: NotesTheme.Colors.tintAccent($0)) }
+        VStack(spacing: 0) {
+            NoteTitleHeader(title: note.title, setTitle: { store.setTitle($0, for: note.id) },
+                            moveToBody: store.requestEditorFocus, focused: $titleFocused)
+                .tint(accent)
+                .padding(.horizontal, NotesTheme.Spacing.xxl)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+            PageImages(store: store, note: note).padding(.horizontal, NotesTheme.Spacing.xxl)
+            NoteTextEditor(
+                text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
+                noteID: note.id, tint: tint, background: style, active: active,
+                focusRequest: store.editorFocusRequest, positions: store.positions,
+                findRequest: store.findRequest,
+                onPage: { index in
+                    if store.notes.indices.contains(index) { store.select(store.notes[index]) }
+                },
+                onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
+                onNavigate: { store.selectAdjacent($0) },
+                onTitle: { titleFocused = true })
+        }
+        .onChange(of: active) { if !active { titleFocused = false } }
+        .background { NoteSurface(note: note, appearance: appearance) }
+    }
+}
+
+private struct NoteSurface: View {
+    let note: SpotterNote
+    let appearance: NoteAppearance
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let style = appearance.background
+        let tint = style == .plain ? note.tint : nil
+        let accent = tint.map { Color(uiColor: NotesTheme.Colors.tintAccent($0)) }
+        ZStack {
             if style.isPaper {
                 Color(uiColor: NotesTheme.Colors.paperBackground)
-                tintWash
                 NotebookTexture(style: style)
             } else {
-                Color(uiColor: .systemBackground)
-                LinearGradient(colors: [.cyan.opacity(0.15), .clear, .indigo.opacity(0.12)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                if style == .plain {
-                    ZStack {
+                // Clear reveals the app canvas on iOS.
+                let neutral = Color(uiColor: .systemBackground)
+                neutral
+                if !reduceTransparency {
+                    LinearGradient(colors: [.cyan.opacity(0.15), .clear, .indigo.opacity(0.12)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if style == .plain {
                         Color.clear.glassEffect(.regular, in: Rectangle())
-                        tintWash
+                            .opacity(1 - appearance.transparency)
                     }
-                    .opacity(1 - store.windowTransparency)
+                }
+                if style == .plain {
+                    neutral.mix(with: accent ?? neutral, by: appearance.glassStrength)
+                        .opacity(0.36)
+                        .animation(reduceMotion ? nil : NoteAppearancePanel.tintAnimation, value: tint)
                 }
             }
         }
         .allowsHitTesting(false)
-    }
-
-    @ViewBuilder private var tintWash: some View {
-        if let tint = store.selectedNote?.tint {
-            Color(uiColor: NotesTheme.Colors.tintWash(tint))
-        }
     }
 }

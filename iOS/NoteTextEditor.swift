@@ -7,14 +7,15 @@ struct NoteTextEditor: UIViewRepresentable {
     let noteID: UUID
     let tint: NoteTint?
     var background: NoteBackgroundStyle = .plain
-    /// The store's Note order, which tells a switch which side the next Note comes from.
-    var noteOrder: [UUID] = []
+    var active = true
     var focusRequest = 0
     var positions: NotePositions?
     var findRequest = 0
     var onPage: (Int) -> Void = { _ in }
     var onPasteImage: (Data) -> Void = { _ in }
     var onNavigate: (NoteNavigationDirection) -> Void = { _ in }
+
+    var onTitle: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -37,9 +38,6 @@ struct NoteTextEditor: UIViewRepresentable {
         private weak var textView: NoteTextView?
         private let styler = NoteEditorStyler()
         private var isApplyingEdit = false
-        /// A page turn's direction, held until the switch it causes reaches `update(from:)`.
-        private var pendingNavigation: NoteNavigationDirection?
-
         init(parent: NoteTextEditor) {
             self.parent = parent
         }
@@ -92,19 +90,14 @@ struct NoteTextEditor: UIViewRepresentable {
                 name: UIApplication.willResignActiveNotification, object: nil)
             textView.commandHandler = { [weak self] in self?.apply($0) ?? false }
             textView.restyleHandler = { [weak self] in self?.restyle() }
-            textView.navigationHandler = { [weak self] in self?.navigate($0) }
+            textView.navigationHandler = { [weak self] in self?.parent.onNavigate($0) }
+            textView.titleHandler = { [weak self] in self?.parent.onTitle() }
             textView.inputAccessoryView = NoteAccessoryBar(
                 handler: { [weak self] in _ = self?.apply($0) },
                 dismiss: { [weak textView] in textView?.resignFirstResponder() })
             let tap = UITapGestureRecognizer(target: self, action: #selector(toggleCheckbox(_:)))
             tap.delegate = self
             textView.addGestureRecognizer(tap)
-            // No delegate: the checkbox tap's `shouldReceive` would confine these to a todo box too.
-            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-                let swipe = UISwipeGestureRecognizer(target: self, action: #selector(switchNote(_:)))
-                swipe.direction = direction
-                textView.addGestureRecognizer(swipe)
-            }
             applyTint()
             applyBackground()
             restyle()
@@ -118,7 +111,10 @@ struct NoteTextEditor: UIViewRepresentable {
             let backgroundChanged = parent.background != incoming.background
             let findRequested = parent.findRequest != incoming.findRequest
             if noteChanged { savePosition() }
-            let previous = parent
+            if parent.active && !incoming.active {
+                savePosition()
+                textView?.resignFirstResponder()
+            }
             parent = incoming
             guard let textView else { return }
             if tintChanged { applyTint() }
@@ -146,14 +142,11 @@ struct NoteTextEditor: UIViewRepresentable {
                 }
                 restyle()
             }
-            if noteChanged {
-                animateSwitch(
-                    direction: NoteSwitchMotion.direction(
-                        from: previous.noteID, to: incoming.noteID, oldOrder: previous.noteOrder,
-                        newOrder: incoming.noteOrder, navigation: pendingNavigation))
-                pendingNavigation = nil
+            guard incoming.active else { return }
+            if focusRequested {
+                textView.selectedRange = NSRange(location: 0, length: 0)
+                textView.becomeFirstResponder()
             }
-            if focusRequested { textView.becomeFirstResponder() }
             if findRequested {
                 textView.becomeFirstResponder()
                 textView.findInteraction?.presentFindNavigator(showingReplace: false)
@@ -233,37 +226,6 @@ struct NoteTextEditor: UIViewRepresentable {
             changedPosition()
             return true
         }
-
-        /// A page turn, reading as the marker strip does: left for the next Note, right for the previous, the way ⌘] and ⌘[ go.
-        @objc private func switchNote(_ recognizer: UISwipeGestureRecognizer) {
-            navigate(recognizer.direction == .left ? .next : .previous)
-        }
-
-        private func navigate(_ direction: NoteNavigationDirection) {
-            // A lone Note turns to itself, and no switch would ever consume the direction.
-            pendingNavigation = parent.noteOrder.count > 1 ? direction : nil
-            parent.onNavigate(direction)
-        }
-
-        /// The Mac's switch: the editor fades in while sliding from the side the Note came from. Presentation-only, so layout, scroll position, caret and keyboard are untouched; a keyed animation replaces the last one, so rapid switches never stack.
-        private func animateSwitch(direction: Int) {
-            guard let layer = textView?.layer else { return }
-            layer.removeAnimation(forKey: Self.switchAnimationKey)
-            guard !UIAccessibility.isReduceMotionEnabled else { return }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            let slide = CABasicAnimation(keyPath: "transform.translation.x")
-            slide.fromValue = CGFloat(direction) * NotesTheme.Spacing.md
-            slide.toValue = 0
-            let group = CAAnimationGroup()
-            group.animations = [fade, slide]
-            group.duration = NotesTheme.Animation.pageSwitch
-            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer.add(group, forKey: Self.switchAnimationKey)
-        }
-
-        private static let switchAnimationKey = "note-switch"
 
         @objc private func toggleCheckbox(_ recognizer: UITapGestureRecognizer) {
             guard let textView, textView.markedTextRange == nil,
@@ -412,6 +374,27 @@ final class NoteTextView: UITextView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("NoteTextView is built in code")
+    }
+
+    var titleHandler: (() -> Void)?
+
+    override func deleteBackward() {
+        if selectedRange == NSRange(location: 0, length: 0), markedTextRange == nil {
+            titleHandler?()
+        } else {
+            super.deleteBackward()
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let key = presses.first?.key, key.keyCode == .keyboardUpArrow,
+           key.modifierFlags.intersection([.shift, .command, .alternate, .control]).isEmpty,
+           markedTextRange == nil, selectedRange.length == 0,
+           caretRect(for: selectedTextRange?.start ?? beginningOfDocument).minY <= caretRect(for: beginningOfDocument).minY {
+            titleHandler?()
+            return
+        }
+        super.pressesBegan(presses, with: event)
     }
 
     override var keyCommands: [UIKeyCommand]? {

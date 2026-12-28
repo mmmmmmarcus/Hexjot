@@ -52,6 +52,7 @@ final class NotesModel: ObservableObject {
             self?.finishSuspending(suspended)
         }
         Task {
+            store.checkpointEdits()
             await store.flush()
             await sync.sendPendingChanges(timeout: .seconds(20))
             finishSuspending(suspended)

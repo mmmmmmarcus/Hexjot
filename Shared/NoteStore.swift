@@ -7,7 +7,15 @@ enum NoteSaveState: Equatable {
     case failed(String)
 }
 
-struct ClearedPage: Codable, Identifiable, Equatable, Sendable {
+extension SpotterNote {
+    func sameContents(as other: SpotterNote) -> Bool {
+        title == other.title && content == other.content && imageIDs == other.imageIDs
+    }
+}
+
+// Same Codable shape as legacy cleared pages, so existing copies join the timeline.
+struct NoteVersion: Codable, Identifiable, Equatable, Sendable {
+    static let retention: TimeInterval = 60 * 86400
     let id: UUID
     let note: SpotterNote
     let date: Date
@@ -18,7 +26,7 @@ private struct NoteArchive: Codable, Sendable {
     var notes: [SpotterNote]
     var tombstones: [NoteTombstone]?
     var untouchedPages: Set<UUID>?
-    var history: [ClearedPage]?
+    var history: [NoteVersion]?
     // Keep v3 ISO dates readable by older clients. Their second-level precision
     // alone would roll an offline edit back behind an earlier CloudKit change.
     var timestamps: [String: Timestamps]?
@@ -144,9 +152,14 @@ final class NoteStore: ObservableObject {
     let images: NoteImages
     let positions: NotePositions
     let isNewArchive: Bool
-    @Published private(set) var history: [ClearedPage]
+    private(set) var historyRevision: UInt = 0
+    @Published private(set) var history: [NoteVersion] {
+        didSet { historyRevision &+= 1 }
+    }
+    #if os(iOS)
     @Published private(set) var findRequest = 0
     func findInPage() { findRequest &+= 1 }
+    #endif
 
     @Published var imageError: String?
     private(set) var attachmentGeneration: [UUID: UInt] = [:]
@@ -184,6 +197,8 @@ final class NoteStore: ObservableObject {
     private let writer: NoteWriter
     private let now: () -> Date
     private var saveTask: Task<Void, Never>?
+    private var sessionStart: [UUID: Date] = [:]
+    private var idleTasks: [UUID: Task<Void, Never>] = [:]
     private var revision: UInt = 0
     private var overflow: [SpotterNote]
     private var untouchedPages: Set<UUID>
@@ -215,7 +230,7 @@ final class NoteStore: ObservableObject {
             return try? JSONDecoder().decode(NoteAppearance.self, from: data)
         } ?? [:]
         let archive = Self.load(from: resolvedURL)
-        let cutoff = now().addingTimeInterval(-60 * 86400)
+        let cutoff = now().addingTimeInterval(-NoteVersion.retention)
         let retained = (archive.history ?? []).filter { $0.date > cutoff }
         history = retained
         if archive.history != nil {
@@ -256,7 +271,8 @@ final class NoteStore: ObservableObject {
         change(&note)
         guard note != notes[index] else { return }
         let date = now()
-        if note.title != notes[index].title || note.content != notes[index].content || note.imageIDs != notes[index].imageIDs {
+        if !note.sameContents(as: notes[index]) {
+            trackEdit(previous: notes[index], next: note, date: date)
             note.contentUpdatedAt = date
         }
         note.updatedAt = date
@@ -345,23 +361,75 @@ final class NoteStore: ObservableObject {
         edit(id, immediately: true) { $0.imageIDs.removeAll { $0 == imageID } }
     }
 
-    private func remember(_ note: SpotterNote) {
-        guard note.canClear else { return }
-        let date = now()
-        history = [ClearedPage(id: UUID(), note: note, date: date)] +
-            history.filter { $0.date > date.addingTimeInterval(-60 * 86400) }
+    // Keep a baseline before a burst of typing, then checkpoint after a pause
+    // or periodically during long edits. Image removals and clears never wait.
+    private func trackEdit(previous: SpotterNote, next: SpotterNote, date: Date) {
+        let id = previous.id
+        if sessionStart[id].map({ date.timeIntervalSince($0) >= 300 }) ?? true
+            || date.timeIntervalSince(previous.contentUpdatedAt) >= 30
+            || previous.imageIDs != next.imageIDs || !next.canClear {
+            remember(previous)
+            sessionStart[id] = date
+        }
+        idleTasks.removeValue(forKey: id)?.cancel()
+        guard next.canClear else { sessionStart[id] = nil; return }
+        idleTasks[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            self?.checkpoint(id)
+        }
     }
 
-    func restore(_ entry: ClearedPage) {
+    func checkpoint(_ id: UUID) {
+        idleTasks.removeValue(forKey: id)?.cancel()
+        guard sessionStart.removeValue(forKey: id) != nil,
+              let note = notes.first(where: { $0.id == id }), remember(note) else { return }
+        scheduleSave(immediately: true)
+        notifySyncSnapshotChanged()
+    }
+
+    func checkpointEdits() {
+        for id in Array(sessionStart.keys) { checkpoint(id) }
+    }
+
+    @discardableResult
+    private func remember(_ note: SpotterNote) -> Bool {
+        guard note.canClear else { return false }
+        let date = now()
+        pruneHistory()
+        if let last = history.first(where: { $0.note.id == note.id }),
+           last.note.sameContents(as: note), date.timeIntervalSince(last.date) < 300 { return false }
+        history.insert(NoteVersion(id: UUID(), note: note, date: date), at: 0)
+        return true
+    }
+
+    var historyCutoff: Date { now().addingTimeInterval(-NoteVersion.retention) }
+
+    func pruneHistory() {
+        let cutoff = historyCutoff
+        if let oldest = history.last, oldest.date <= cutoff {
+            history.removeAll { $0.date <= cutoff }
+            scheduleSave(immediately: true)
+        }
+    }
+
+    func mergeHistory(_ versions: [NoteVersion]) {
+        let cutoff = historyCutoff
+        var known = Set(history.map(\.id))
+        let additions = versions.filter { $0.date > cutoff && known.insert($0.id).inserted }
+        guard !additions.isEmpty else { return }
+        history = (history + additions).sorted { $0.date > $1.date }
+        scheduleSave(immediately: true)
+    }
+
+    func restore(_ entry: NoteVersion) {
         let id = entry.note.id
-        guard history.contains(entry), let current = notes.first(where: { $0.id == id }) else { return }
+        guard entry.date > historyCutoff, history.contains(entry), let current = notes.first(where: { $0.id == id }) else { return }
         guard entry.note.imageIDs.allSatisfy({ images.file($0) != nil }) else {
             imageError = NoteImages.Failure.unavailable.localizedDescription
             return
         }
-        guard current.content != entry.note.content || current.title != entry.note.title ||
-                current.imageIDs != entry.note.imageIDs else { return }
-        remember(current)
+        guard !current.sameContents(as: entry.note) else { return }
+        sessionStart[id] = nil // Always back up the current contents before restoring.
         attachmentGeneration[id, default: 0] &+= 1
         positions.reset(id)
         edit(id, immediately: true) {
@@ -374,7 +442,6 @@ final class NoteStore: ObservableObject {
     /// Clearing is a normal edit. The page, its marker and its color stay in place.
     func clear(_ id: UUID) {
         guard let page = notes.first(where: { $0.id == id }), page.canClear else { return }
-        remember(page)
         attachmentGeneration[id, default: 0] &+= 1
         positions.reset(id)
         edit(id, immediately: true) {
@@ -396,10 +463,13 @@ final class NoteStore: ObservableObject {
         tombstones = merged.tombstonesByID
         let pages = NotePages(notes: merged.notes, deleted: Set(tombstones.keys), now: now())
         for previous in notes where !untouchedPages.contains(previous.id) && previous.canClear {
-            if let page = pages.visible.first(where: { $0.id == previous.id }), !page.canClear {
+            if let page = pages.visible.first(where: { $0.id == previous.id }),
+               !page.sameContents(as: previous) {
+                idleTasks.removeValue(forKey: previous.id)?.cancel()
+                sessionStart[previous.id] = nil
                 remember(previous)
                 attachmentGeneration[previous.id, default: 0] &+= 1
-                positions.reset(previous.id)
+                if !page.canClear { positions.reset(previous.id) }
             }
         }
         overflow = pages.overflow

@@ -67,7 +67,10 @@ enum NoteCloudRecord {
     /// Keep the assets on the same record as their ordered manifest. CloudKit
     /// then resolves a conflict for a complete page, including its images.
     static func upload(_ item: NoteSyncItem, systemFields: Data?, images: NoteImages) throws -> CKRecord {
-        let record = makeRecord(for: item, systemFields: systemFields)
+        try upload(item, into: makeRecord(for: item, systemFields: systemFields), images: images)
+    }
+
+    private static func upload(_ item: NoteSyncItem, into record: CKRecord, images: NoteImages) throws -> CKRecord {
         if case .note(let note) = item, !note.imageIDs.isEmpty {
             record[Field.images] = try note.imageIDs.map { id -> CKAsset in
                 guard let url = images.file(id) else { throw NoteImages.Failure.unavailable }
@@ -78,7 +81,10 @@ enum NoteCloudRecord {
     }
 
     static func download(_ record: CKRecord, images: NoteImages) throws -> NoteSyncItem? {
-        let value = item(from: record)
+        try downloadAssets(item(from: record), from: record, images: images)
+    }
+
+    private static func downloadAssets(_ value: NoteSyncItem?, from record: CKRecord, images: NoteImages) throws -> NoteSyncItem? {
         guard case .note(let note) = value, !note.imageIDs.isEmpty else { return value }
         let assets = record[Field.images] as? [CKAsset]
         for (index, id) in note.imageIDs.enumerated() where images.file(id) == nil {
@@ -94,6 +100,62 @@ enum NoteCloudRecord {
     static func item(from record: CKRecord) -> NoteSyncItem? {
         guard record.recordType == recordType, let id = UUID(uuidString: record.recordID.recordName)
         else { return nil }
+        return decode(record, id: id)
+    }
+
+    // Immutable versions reuse the deployed encrypted Note fields and assets.
+    // Older clients ignore non-UUID record names. Whole seconds survive v3 JSON.
+    struct VersionKey {
+        let page: UUID
+        let id: UUID
+        let date: Date
+
+        init?(_ name: String) {
+            let parts = name.components(separatedBy: ".")
+            guard parts.count == 4, parts[0] == "v1", let page = UUID(uuidString: parts[1]),
+                  let id = UUID(uuidString: parts[2]), let seconds = Int64(parts[3]) else { return nil }
+            self.page = page
+            self.id = id
+            date = Date(timeIntervalSince1970: Double(seconds))
+        }
+    }
+
+    static func versionName(_ entry: NoteVersion) -> String {
+        "v1.\(entry.note.id.uuidString).\(entry.id.uuidString).\(Int64(entry.date.timeIntervalSince1970))"
+    }
+
+    // A missing local copy can still be in transit. Only age authorizes deletion.
+    static func versionChanges(history: [NoteVersion], known: Set<String>, cutoff: Date)
+        -> [CKSyncEngine.PendingRecordZoneChange] {
+        var changes: [CKSyncEngine.PendingRecordZoneChange] = []
+        for entry in history where entry.date > cutoff {
+            let name = versionName(entry)
+            if !known.contains(name) {
+                changes.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: zoneID)))
+            }
+        }
+        for name in known {
+            guard let key = VersionKey(name), key.date <= cutoff else { continue }
+            changes.append(.deleteRecord(CKRecord.ID(recordName: name, zoneID: zoneID)))
+        }
+        return changes
+    }
+
+    static func uploadVersion(_ entry: NoteVersion, images: NoteImages) throws -> CKRecord {
+        let record = CKRecord(recordType: recordType, recordID: CKRecord.ID(recordName: versionName(entry), zoneID: zoneID))
+        let item = NoteSyncItem.note(entry.note)
+        populate(record, with: item)
+        return try upload(item, into: record, images: images)
+    }
+
+    static func downloadVersion(_ record: CKRecord, images: NoteImages) throws -> NoteVersion? {
+        guard record.recordType == recordType, let key = VersionKey(record.recordID.recordName),
+              case .note(let note) = try downloadAssets(decode(record, id: key.page), from: record, images: images)
+        else { return nil }
+        return NoteVersion(id: key.id, note: note, date: key.date)
+    }
+
+    private static func decode(_ record: CKRecord, id: UUID) -> NoteSyncItem? {
         if let deletedAt = record[Field.deletedAt] as? Date {
             return .tombstone(NoteTombstone(id: id, deletedAt: deletedAt))
         }

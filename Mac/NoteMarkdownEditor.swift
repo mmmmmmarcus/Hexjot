@@ -1490,7 +1490,7 @@ private final class NoteTextView: NSTextView {
         pressedMarker = nil
         draggingMarker = false
         destinationLine.removeFromSuperview()
-        if event.clickCount == 1, !hasMarkedText(), !event.modifierFlags.contains(.shift),
+        if isEditable, event.clickCount == 1, !hasMarkedText(), !event.modifierFlags.contains(.shift),
            let index = characterIndex(for: event),
            let marker = listMarkers.first(where: { NSLocationInRange(index, $0) }),
            let layoutManager, let textContainer {

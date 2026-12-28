@@ -28,7 +28,13 @@ On Mac, the first line is a fixed-style title. Return or Down moves to the start
 
 On Mac, click the three-dot button to change the emoji, choose a background, adjust tint strength, clear the note or view its cleared versions. Right-click the glass preview for Clear, the blank preview for Dots or Grid, or the three-dot button for Add Image and Settings. Only Glass shows color controls. Tint strength snaps from 10% to 100% in 10% steps. The selected color syncs with the note, and tint strength stays on this Mac.
 
-Open Recently Cleared from the page menu to preview and restore a previous title, body and attachments. A restore saves the current nonempty contents first. This history stays on the device for 60 days. Clears and restores sync as ordinary edits.
+On iPhone and iPad, swipe horizontally to turn the entire page. Swipe right from the first note for Settings. Tap **…** to change the emoji, choose a background, adjust the glass tint in 10% steps, or expand Transparency. Long-press the glass preview for Clear or the blank preview for Dots and Grid. The bottom buttons give access to Photos, Files, Find, Search and Settings. Long-press **…** for the same shortcuts.
+
+Choose **… → View history…** to search the last 60 days, select a timestamp and preview or restore the title, text and images. Restoring backs up the current nonempty contents and keeps the page’s emoji and color. Hexjot saves versions after 30 seconds of inactivity, at five-minute intervals while typing, and before clearing or removing images.
+
+On Mac, drag down on the right-hand scale for older versions or up for newer ones. Press Command-F to search. Note switching is locked while browsing. Use Revert to restore the preview or the back arrow to leave without changes.
+
+With iCloud enabled, versions (including older Recently Cleared copies) sync through the same private CloudKit database as notes. Each version is a separate immutable Note record with a non-UUID name so older clients ignore it. Offline changes are queued. Expired versions are removed from iCloud on a subsequent sync. Local-only devices keep their own history.
 
 Use the page menu to attach images from files, or on iOS from Photos. Pasting images also works. Attachments appear under the title and open in a larger preview. Each image can be up to 20 MiB. The original bytes are stored once per device in `notes.images` beside `notes.json`. Back up both together.
 

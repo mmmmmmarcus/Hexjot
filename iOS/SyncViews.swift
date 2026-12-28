@@ -42,7 +42,7 @@ struct MobileSettingsView: View {
     @ObservedObject var sync: NoteCloudSyncManager
 
     @EnvironmentObject private var model: NotesModel
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: () -> Void
     @State private var letter = AppIconPicker.currentLetter
 
     var body: some View {

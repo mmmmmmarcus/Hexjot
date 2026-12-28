@@ -290,6 +290,35 @@ struct NoteTests {
             check("a newer remote clear archives local text", "edited offline", relaunched.history.first?.note.content)
             await relaunched.flush()
 
+            var clock = fixedDate
+            let timelineURL = directory.appendingPathComponent("timeline.json")
+            let timeline = NoteStore(fileURL: timelineURL, defaults: defaults, now: { clock })
+            let target = timeline.notes[4].id
+            timeline.updateContent("one", for: target)
+            timeline.updateContent("two", for: target)
+            check("typing is coalesced", true, timeline.history.isEmpty)
+            clock.addTimeInterval(31)
+            timeline.updateContent("three", for: target)
+            check("pause preserves the previous draft", ["two"], timeline.history.map { $0.note.content })
+            for step in 1...15 {
+                clock.addTimeInterval(20)
+                timeline.updateContent("draft " + String(step), for: target)
+            }
+            check("continuous editing captures a five-minute checkpoint", ["draft 14", "two"],
+                  timeline.history.map { $0.note.content })
+            timeline.checkpointEdits()
+            timeline.setTint(.blue, for: target)
+            timeline.checkpointEdits()
+            check("suspend saves once and tint does not add a version", 3, timeline.history.count)
+            await timeline.flush()
+            let recovered = NoteStore(fileURL: timelineURL, defaults: defaults, now: { clock })
+            check("edits survive restart in reverse order", ["draft 15", "draft 14", "two"],
+                  recovered.history.map { $0.note.content })
+            clock.addTimeInterval(61 * 86400)
+            timeline.pruneHistory()
+            timeline.mergeHistory(recovered.history)
+            check("expired cloud versions cannot return", true, timeline.history.isEmpty)
+
             let url = directory.appendingPathComponent("media.json")
             let mediaStore = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
             let page = mediaStore.notes[4].id
@@ -328,11 +357,50 @@ struct NoteTests {
             let second = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
             check("cleared image archived on disk", [key], second.history.first?.note.imageIDs)
             check("cleared page has no images", [], second.notes[4].imageIDs)
+            if let saved = second.history.first {
+                let versionRecord = try NoteCloudRecord.uploadVersion(saved, images: second.images)
+                let versionID = versionRecord.recordID
+                let known: Set<String> = [versionID.recordName]
+                check("offline version queues an iCloud save", [.saveRecord(versionID)],
+                      NoteCloudRecord.versionChanges(history: second.history, known: [], cutoff: second.historyCutoff))
+                check("synced version does not upload again", [],
+                      NoteCloudRecord.versionChanges(history: second.history, known: known, cutoff: second.historyCutoff))
+                check("in-flight version is never mistaken for deletion", [],
+                      NoteCloudRecord.versionChanges(history: [], known: known, cutoff: second.historyCutoff))
+                check("expired version queues a cloud deletion", [.deleteRecord(versionID)],
+                      NoteCloudRecord.versionChanges(history: [], known: known, cutoff: fixedDate))
+                check("older clients ignore version records", nil, NoteCloudRecord.item(from: versionRecord))
+                let peer = NoteStore(fileURL: directory.appendingPathComponent("peer.json"),
+                                     defaults: defaults, now: { fixedDate })
+                peer.updateContent("independent draft", for: page)
+                peer.checkpointEdits()
+                let version = try NoteCloudRecord.downloadVersion(versionRecord, images: peer.images)
+                check("version record round trip", saved, version)
+                if let version {
+                    peer.mergeHistory([version, version])
+                    peer.mergeHistory([version])
+                    check("independent versions merge once", 2, peer.history.count)
+                    check("syncing versions leaves live text alone", "independent draft", peer.notes[4].content)
+                    peer.restore(version)
+                    check("restore downloaded version with image", [key], peer.notes[4].imageIDs)
+                    check("version image downloads on another device", true, peer.images.file(key) != nil)
+                }
+                await peer.flush()
+            }
             second.updateContent("keep this", for: page)
             if let snapshot = second.history.first { second.restore(snapshot) }
             check("restore images", [key], second.notes[4].imageIDs)
             check("back up new text before restoring", "keep this", second.history.first?.note.content)
             await second.flush()
+            let mac = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
+            let retained = mac.history
+            mac.clear(page)
+            await mac.flush()
+            let afterClear = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate })
+            check("Mac archives the cleared page", retained.count + 1, afterClear.history.count)
+            check("Mac clears the current page", false, afterClear.notes[4].canClear)
+            try afterClear.addImage(key, to: page)
+            await afterClear.flush()
             let later = NoteStore(fileURL: url, defaults: defaults, now: { fixedDate.addingTimeInterval(61 * 86400) })
             check("expire history", true, later.history.isEmpty)
             check("live images survive history expiry", true, later.images.file(key) != nil)
@@ -950,6 +1018,12 @@ struct NoteTests {
         check("an older version is not newer", false, UpdateChecker.isNewer("0.0.9", than: "0.1.0"))
 
         // One sideways scroll gesture over the editor changes the Note at most once.
+        check("history ignores sub-tick jitter", 2, HistoryScrub.index(start: 2, translation: 4, count: 7))
+        check("dragging down previews older versions", 4, HistoryScrub.index(start: 2, translation: 28, count: 7))
+        check("dragging up stops at newest", 0, HistoryScrub.index(start: 2, translation: -100, count: 7))
+        check("dragging down stops at oldest", 6, HistoryScrub.index(start: 2, translation: 100, count: 7))
+        check("single version stays selected", 0, HistoryScrub.index(start: 0, translation: 28, count: 1))
+
         typealias SwipeEvent = (phase: NoteSwipePhase, x: Double, y: Double)
         func swipe(_ events: [SwipeEvent], inverted: Bool = true, interval: Double = 0.016,
                    tracker: NoteSwipeTracker = NoteSwipeTracker())

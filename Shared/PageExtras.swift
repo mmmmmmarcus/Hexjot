@@ -18,7 +18,6 @@ extension NoteStore {
 private struct PageExtras: ViewModifier {
     @ObservedObject var store: NoteStore
     @Binding var pickingImage: Bool
-    @Binding var showingHistory: Bool
 
     func body(content: Content) -> some View {
         let page = store.selectedID
@@ -29,9 +28,6 @@ private struct PageExtras: ViewModifier {
                     for url in try result.get() { store.attach(to: page) { try $0.save(file: url) } }
                 } catch { store.imageError = error.localizedDescription }
             }
-            .sheet(isPresented: $showingHistory) {
-                if let page { PageHistory(store: store, page: page) }
-            }
             .alert("Image Unavailable", isPresented: Binding(
                 get: { store.imageError != nil }, set: { if !$0 { store.imageError = nil } })
             ) { Button("OK") {} } message: { Text(store.imageError ?? "") }
@@ -39,8 +35,15 @@ private struct PageExtras: ViewModifier {
 }
 
 extension View {
+    func pageExtras(store: NoteStore, pickingImage: Binding<Bool>) -> some View {
+        modifier(PageExtras(store: store, pickingImage: pickingImage))
+    }
+
     func pageExtras(store: NoteStore, pickingImage: Binding<Bool>, showingHistory: Binding<Bool>) -> some View {
-        modifier(PageExtras(store: store, pickingImage: pickingImage, showingHistory: showingHistory))
+        pageExtras(store: store, pickingImage: pickingImage)
+            .sheet(isPresented: showingHistory) {
+                if let page = store.selectedID { PageHistory(store: store, page: page) }
+            }
     }
 }
 
@@ -132,65 +135,95 @@ private struct PageHistory: View {
     @ObservedObject var store: NoteStore
     let page: UUID
     @Environment(\.dismiss) private var dismiss
-    @State private var selected: ClearedPage?
-    @State private var expanded = Set<UUID>()
+    @State private var selection: UUID?
     @State private var query = ""
 
+    private var entries: [NoteVersion] {
+        var previous = store.notes.first { $0.id == page }
+        return store.history.filter { entry in
+            guard entry.note.id == page else { return false }
+            defer { previous = entry.note }
+            guard previous?.sameContents(as: entry.note) != true else { return false }
+            return query.isEmpty || entry.note.title.localizedStandardContains(query)
+                || entry.note.content.localizedStandardContains(query)
+        }
+    }
+
     var body: some View {
+        let versions = entries
+        let selected = versions.first { $0.id == selection } ?? versions.first
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Recently Cleared").font(.headline)
+                Text("Version History").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Text("Copies of this page are kept on this device for 60 days.")
+            Text("Versions are kept for 60 days and sync when iCloud is enabled.")
                 .font(.callout).foregroundStyle(.secondary)
-            let history = store.history.filter { $0.note.id == page }
-            if history.count > 1 {
-                TextField("Search cleared notes", text: $query).textFieldStyle(.roundedBorder)
-            }
-            let entries = history.filter {
-                query.isEmpty || $0.note.title.localizedStandardContains(query) ||
-                    $0.note.content.localizedStandardContains(query)
-            }
-            if entries.isEmpty {
-                ContentUnavailableView(query.isEmpty ? "No Cleared Notes" : "No Results", systemImage: "clock.arrow.circlepath")
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(entries) { entry in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(entry.date.formatted(date: .abbreviated, time: .standard))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Text(entry.note.displayTitle).font(.headline)
-                                PageImages(store: store, note: entry.note, readOnly: true)
-                                if !entry.note.content.isEmpty {
-                                    let full = expanded.contains(entry.id)
-                                    Text(entry.note.content).textSelection(.enabled).lineLimit(full ? nil : 6)
-                                    if entry.note.content.count > 90 || entry.note.content.contains("\n") {
-                                        Button(full ? "Show Less" : "Show Full Note") {
-                                            if full { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
-                                        }.buttonStyle(.borderless)
+            TextField("Search versions", text: $query).textFieldStyle(.roundedBorder)
+            if let selected {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(versions) { version in
+                                let active = selected.id == version.id
+                                Button {
+                                    selection = version.id
+                                    proxy.scrollTo(version.id, anchor: .center)
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Text(version.date, format: .dateTime.month(.abbreviated).day())
+                                            .font(.subheadline.weight(.semibold))
+                                        ZStack {
+                                            Rectangle().fill(.quaternary).frame(height: 1)
+                                            Circle().frame(width: active ? 10 : 6, height: 10)
+                                        }
+                                        Text(version.date, style: .time).font(.caption).monospacedDigit()
                                     }
+                                    .foregroundStyle(active ? Color.accentColor : .secondary)
+                                    .padding(.vertical, 8).frame(minWidth: 92)
+                                    .background(Color.accentColor.opacity(active ? 0.1 : 0), in: .rect(cornerRadius: 10))
+                                    .contentShape(Rectangle())
                                 }
-                                Button("Restore…") { selected = entry }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(active ? .isSelected : [])
+                                .id(version.id)
                             }
-                            Divider()
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: query) { proxy.scrollTo(selected.id) }
                 }
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(selected.note.displayTitle).font(.title2.bold())
+                        PageImages(store: store, note: selected.note, readOnly: true)
+                        Text(selected.note.content).textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .id(selected.id)
+                Divider()
+                HStack {
+                    Text(selected.date.formatted(date: .abbreviated, time: .standard))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Restore") {
+                        store.restore(selected)
+                        if store.imageError == nil { dismiss() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ContentUnavailableView(query.isEmpty ? "No Earlier Versions" : "No Results",
+                                       systemImage: "clock.arrow.circlepath")
             }
         }
         .padding()
         #if os(macOS)
-        .frame(width: 420, height: 380)
+        .frame(width: 520, height: 540)
         #endif
-        .alert("Restore this version?", isPresented: Binding(get: { selected != nil },
-            set: { if !$0 { selected = nil } }), presenting: selected) { entry in
-            Button("Cancel", role: .cancel) {}
-            Button("Restore") { store.restore(entry); dismiss() }
-        } message: { _ in
-            Text("The current contents will be saved in local history. The restored page will sync to all devices.")
-        }
+        .onAppear { store.pruneHistory() }
     }
 }

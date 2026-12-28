@@ -20,10 +20,16 @@
 "Blue" = "蓝色";
 "Purple" = "紫色";
 "Pink" = "粉色";
-"Auto Highlight" = "自动高亮";
-"Increase contrast on hover" = "指针移入时增强笔记对比度";
-"Auto-Size Window Height" = "自动调整窗口高度";
+"Note Options" = "笔记选项";
+"Change Emoji" = "更换表情符号";
+"Add Emoji" = "添加表情符号";
+"Color" = "颜色";
+"Add Image…" = "添加图片…";
+"Settings…" = "设置…";
+"Clear Note…" = "清空笔记…";
 
+"Replay onboarding" = "重新查看新手引导";
+"Close" = "关闭";
 "Welcome to Hexjot" = "欢迎来到 Hexjot";
 "Just six notes" = "只有 6 篇笔记";
 "Write in Markdown" = "用 Markdown 排版";
@@ -41,15 +47,6 @@
 "Settings" = "设置";
 "iCloud Sync" = "iCloud 同步";
 "Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account." = "通过私人 iCloud 数据库，在登录同一 Apple 账户的 Mac、iPhone 和 iPad 上同步笔记。";
-"Note Options" = "笔记选项";
-"Change Emoji" = "更换表情符号";
-"Add Emoji" = "添加表情符号";
-"Color" = "颜色";
-"Add Image…" = "添加图片…";
-"Settings…" = "设置…";
-"Clear Note…" = "清空笔记…";
-"Replay onboarding" = "重新查看新手引导";
-"Close" = "关闭";
 "Updated just now" = "刚刚更新";
 "Updated %@" = "上次更新于%@";
 "View history…" = "查看历史记录…";
@@ -69,3 +66,9 @@
 "Restore" = "恢复";
 "The current contents will be saved in local history. The restored page will sync to all devices." = "当前内容将保存在本机历史记录中。恢复后的页面将同步到所有设备。";
 "Version" = "版本";
+
+"Version History" = "版本历史记录";
+"Versions are kept for 60 days and sync when iCloud is enabled." = "版本保留 60 天，启用 iCloud 后会同步。";
+"Search versions" = "搜索版本";
+"No Earlier Versions" = "没有更早的版本";
+"Revert" = "还原";

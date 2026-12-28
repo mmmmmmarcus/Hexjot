@@ -35,11 +35,6 @@ enum NotesTheme {
         static let checkboxTapSlop: CGFloat = 12
     }
 
-    enum Animation {
-        /// The Mac's note-switch fade and slide.
-        static let pageSwitch: TimeInterval = 0.16
-    }
-
     enum Opacity {
         /// An unselected Emoji marker, at the Mac strip's strength.
         static let markerDimmed = 0.48
@@ -66,13 +61,6 @@ enum NotesTheme {
             guard !isSelected else { return tintAccent(tint) }
             return adaptive(
                 dark: darkTint(tint).withAlphaComponent(0.45), light: lightTint(tint).withAlphaComponent(0.45))
-        }
-
-        /// The film a tint lays over the editor, at the Mac's two strengths.
-        static func tintWash(_ tint: NoteTint) -> UIColor {
-            adaptive(
-                dark: darkTint(tint).withAlphaComponent(0.24),
-                light: lightTint(tint).withAlphaComponent(0.16))
         }
 
         // Lined Paper's untinted page, rules and margin: the Mac's `notePaper*` sRGB stops, opaque in both appearances.

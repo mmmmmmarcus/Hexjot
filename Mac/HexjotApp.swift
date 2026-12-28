@@ -33,9 +33,11 @@ private struct NoteList: View {
     var body: some View {
         ForEach(Array(store.notes.enumerated()), id: \.element.id) { index, note in
             Button(note.label) {
+                guard workspace.presentation.historyPage == nil else { return }
                 store.select(note)
                 workspace.show()
             }
+            .disabled(workspace.presentation.historyPage != nil)
             .keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
         }
     }
@@ -77,15 +79,16 @@ final class Workspace: NSObject, NSApplicationDelegate {
         return false
     }
 
-    private let presentation = NotePresentation()
+    fileprivate let presentation = NotePresentation()
 
     func show(settings: Bool = false) {
-        presentation.showingSettings = settings
+        if presentation.historyPage == nil { presentation.showingSettings = settings }
         if window == nil {
             let panel = NoteWindow(contentRect: NSRect(x: 0, y: 0, width: Theme.Size.noteWindowWidth,
                                                      height: Theme.Size.noteWindowHeight),
                                  styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
+            presentation.resizeForHistory = { [weak panel] open in panel?.resizeForHistory(open) }
             let view = NoteView(store: store, presentation: presentation, swipes: panel.swipes,
                                 settings: SettingsView(hotKeys: hotKeys, sync: sync, updates: updates)) {
                 [weak self] in self?.window?.close()
@@ -116,11 +119,12 @@ final class Workspace: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        if !settings { store.requestEditorFocus() }
+        if !settings && presentation.historyPage == nil { store.requestEditorFocus() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task {
+            store.checkpointEdits()
             await store.flush()
             if case .failed(let message) = store.saveState {
                 let alert = NSAlert()

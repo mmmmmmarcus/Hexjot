@@ -33,6 +33,7 @@ final class NoteCloudSyncManager: ObservableObject {
         /// Digest of the version of each Note the server is known to hold.
         var serverDigests: [String: String] = [:]
         // A staged file can expire, or the disk can fill, after a fetch has advanced the change token.
+        var versions: Set<String>?
         var missingAssets: Set<String>?
     }
 
@@ -42,6 +43,7 @@ final class NoteCloudSyncManager: ObservableObject {
     private var metadata: Metadata
     private var container: CKContainer?
     private var engine: CKSyncEngine?
+    private var queuedHistoryRevision: UInt?
     private var fetchingNotes = false
     private var generation = 0
     private var isRunning = false
@@ -105,12 +107,23 @@ final class NoteCloudSyncManager: ObservableObject {
             }
             if let ids = metadata.missingAssets, let container {
                 for key in ids {
-                    guard let uuid = UUID(uuidString: key) else { continue }
-                    let record = try await container.privateCloudDatabase.record(for: NoteCloudRecord.recordID(for: uuid))
+                    let id = CKRecord.ID(recordName: key, zoneID: NoteCloudRecord.zoneID)
+                    if let version = NoteCloudRecord.VersionKey(key), version.date <= store.historyCutoff {
+                        metadata.missingAssets?.remove(key)
+                        continue
+                    }
+                    let record: CKRecord
+                    do { record = try await container.privateCloudDatabase.record(for: id) }
+                    catch let error as CKError where error.code == .unknownItem {
+                        metadata.missingAssets?.remove(key)
+                        metadata.versions?.remove(key)
+                        continue
+                    }
                     receive([record])
                     saveMetadata()
                 }
             }
+            queuedHistoryRevision = nil
             queueLocalChanges()
             try await engine.sendChanges()
             guard before == failureCount, metadata.missingAssets?.isEmpty != false,
@@ -154,10 +167,23 @@ final class NoteCloudSyncManager: ObservableObject {
     /// Queues every Note and deletion whose local version differs from the one on the server.
     private func queueLocalChanges() {
         guard let engine else { return }
-        let changes = NoteSyncMerge.items(in: store.syncSnapshot).values.compactMap { item -> CKSyncEngine.PendingRecordZoneChange? in
+        var changes = NoteSyncMerge.items(in: store.syncSnapshot).values.compactMap { item -> CKSyncEngine.PendingRecordZoneChange? in
             if metadata.missingAssets?.contains(item.id.uuidString) == true { return nil }
             return metadata.serverDigests[item.id.uuidString] == NoteCloudRecord.digest(item)
                 ? nil : CKSyncEngine.PendingRecordZoneChange.saveRecord(NoteCloudRecord.recordID(for: item.id))
+        }
+        if queuedHistoryRevision != store.historyRevision {
+            store.pruneHistory()
+            queuedHistoryRevision = store.historyRevision
+            let cutoff = store.historyCutoff
+            let known = metadata.versions ?? []
+            changes += NoteCloudRecord.versionChanges(history: store.history, known: known, cutoff: cutoff)
+            let stale = engine.state.pendingRecordZoneChanges.filter { change in
+                guard case .saveRecord(let id) = change,
+                      let key = NoteCloudRecord.VersionKey(id.recordName) else { return false }
+                return key.date <= cutoff || known.contains(id.recordName)
+            }
+            if !stale.isEmpty { engine.state.remove(pendingRecordZoneChanges: stale) }
         }
         let pending = Set(engine.state.pendingRecordZoneChanges)
         let new = changes.filter { !pending.contains($0) }
@@ -168,9 +194,22 @@ final class NoteCloudSyncManager: ObservableObject {
     /// A Note whose local version still wins is queued so the server catches up.
     private func receive(_ records: [CKRecord]) {
         var incoming: [NoteSyncItem] = []
+        var versions: [NoteVersion] = []
         for record in records where record.recordID.zoneID == NoteCloudRecord.zoneID {
             let item: NoteSyncItem
             do {
+                let name = record.recordID.recordName
+                if let key = NoteCloudRecord.VersionKey(name) {
+                    if metadata.versions == nil { metadata.versions = [] }
+                    metadata.versions?.insert(name)
+                    queuedHistoryRevision = nil
+                    if key.date > store.historyCutoff,
+                       let version = try NoteCloudRecord.downloadVersion(record, images: store.images) {
+                        versions.append(version)
+                    }
+                    metadata.missingAssets?.remove(name)
+                    continue
+                }
                 guard let incomingItem = try NoteCloudRecord.download(record, images: store.images) else { continue }
                 item = incomingItem
                 metadata.missingAssets?.remove(record.recordID.recordName)
@@ -183,7 +222,8 @@ final class NoteCloudSyncManager: ObservableObject {
             metadata.serverDigests[item.id.uuidString] = NoteCloudRecord.digest(item)
             incoming.append(item)
         }
-        guard !incoming.isEmpty else { return }
+        if !versions.isEmpty { store.mergeHistory(versions) }
+        guard !incoming.isEmpty else { queueLocalChanges(); return }
         let remote = NoteSyncMerge.snapshot(from: Dictionary(incoming.map { ($0.id, $0) }) { a, b in
             NoteSyncMerge.preferred(a, b)
         })
@@ -229,6 +269,8 @@ final class NoteCloudSyncManager: ObservableObject {
 
     private func forgetServerState() {
         generation += 1
+        metadata.versions = nil
+        queuedHistoryRevision = nil
         metadata.notesToken = nil
         metadata.zoneCreated = false
         metadata.missingAssets = nil
@@ -322,9 +364,10 @@ extension NoteCloudSyncManager: CKSyncEngineDelegate {
 
         case .fetchedRecordZoneChanges(let changes):
             receive(changes.modifications.map(\.record))
-            // Hexjot never deletes records, so a deleted one was removed outside the app.
-            // Forget it, and the local Note or deletion is uploaded again.
+            // Expired versions are deleted. Live notes still use tombstones.
             for deletion in changes.deletions where deletion.recordID.zoneID == NoteCloudRecord.zoneID {
+                metadata.versions?.remove(deletion.recordID.recordName)
+                queuedHistoryRevision = nil
                 metadata.missingAssets?.remove(deletion.recordID.recordName)
                 metadata.systemFields.removeValue(forKey: deletion.recordID.recordName)
                 metadata.serverDigests.removeValue(forKey: deletion.recordID.recordName)
@@ -338,7 +381,17 @@ extension NoteCloudSyncManager: CKSyncEngineDelegate {
             for failure in sent.failedZoneSaves { report(failure.error) }
 
         case .sentRecordZoneChanges(let sent):
+            for id in sent.deletedRecordIDs { metadata.versions?.remove(id.recordName) }
+            for (id, error) in sent.failedRecordDeletes {
+                if error.code == .unknownItem { metadata.versions?.remove(id.recordName) }
+                else { report(error) }
+            }
             for record in sent.savedRecords {
+                if NoteCloudRecord.VersionKey(record.recordID.recordName) != nil {
+                    if metadata.versions == nil { metadata.versions = [] }
+                    metadata.versions?.insert(record.recordID.recordName)
+                    continue
+                }
                 guard let item = NoteCloudRecord.item(from: record) else { continue }
                 metadata.systemFields[item.id.uuidString] = NoteCloudRecord.encodeSystemFields(of: record)
                 metadata.serverDigests[item.id.uuidString] = NoteCloudRecord.digest(item)
@@ -400,9 +453,16 @@ extension NoteCloudSyncManager: CKSyncEngineDelegate {
         guard !changes.isEmpty else { return nil }
         let items = NoteSyncMerge.items(in: store.syncSnapshot)
         var records: [CKRecord.ID: CKRecord] = [:]
+        let versions = Dictionary(store.history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for change in changes {
-            guard case .saveRecord(let id) = change, let uuid = UUID(uuidString: id.recordName),
-                  let item = items[uuid] else { continue }
+            guard case .saveRecord(let id) = change else { continue }
+            if let key = NoteCloudRecord.VersionKey(id.recordName) {
+                guard let entry = versions[key.id], NoteCloudRecord.versionName(entry) == id.recordName else { continue }
+                do { records[id] = try NoteCloudRecord.uploadVersion(entry, images: store.images) }
+                catch { report(error) }
+                continue
+            }
+            guard let uuid = UUID(uuidString: id.recordName), let item = items[uuid] else { continue }
             guard metadata.missingAssets?.contains(id.recordName) != true else { continue }
             do {
                 records[id] = try NoteCloudRecord.upload(

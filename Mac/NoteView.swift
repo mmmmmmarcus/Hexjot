@@ -5,6 +5,8 @@ import Combine
 @MainActor @Observable
 final class NotePresentation {
     var showingSettings = false
+    var historyPage: UUID?
+    var resizeForHistory: (Bool) -> Void = { _ in }
 }
 
 struct NoteView: View {
@@ -25,14 +27,21 @@ struct NoteView: View {
     }
 
     @State private var showingOptions = false
-    @State private var showingHistory = false
     @State private var pickingImage = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        pages
+        ZStack {
+            if let id = presentation.historyPage {
+                HistoryBrowser(store: store, page: id) { setHistory(nil) }
+                    .transition(.opacity)
+            } else {
+                pages.transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
             .onReceive(swipes) { event in
+                guard presentation.historyPage == nil else { return }
                 switch event {
                 case .preview(let travel): previewSwipe(travel)
                 case .commit(let direction):
@@ -45,15 +54,29 @@ struct NoteView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .pageExtras(store: store, pickingImage: $pickingImage, showingHistory: $showingHistory)
+            .pageExtras(store: store, pickingImage: $pickingImage)
             .dropDestination(for: URL.self) { urls, _ in
-                guard !presentation.showingSettings, let id = store.selectedID else { return false }
+                guard presentation.historyPage == nil, !presentation.showingSettings, let id = store.selectedID else { return false }
                 let files = urls.filter(\.isFileURL)
                 for url in files { store.attach(to: id) { try $0.save(file: url) } }
                 return !files.isEmpty
             }
             .contentShape(Rectangle())
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
+    }
+
+    private func setHistory(_ id: UUID?) {
+        slide = nil
+        displayedID = selectedPage
+        if let id {
+            store.checkpoint(id)
+            store.pruneHistory()
+        }
+        presentation.resizeForHistory(id != nil)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+            presentation.historyPage = id
+        }
+        if id == nil { store.requestEditorFocus() }
     }
 
     private struct Slide {
@@ -228,7 +251,7 @@ struct NoteView: View {
                     }
                     .popover(isPresented: $showingOptions, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
                         NoteOptionsPanel(store: store,
-                            history: { showingHistory = true })
+                            history: { setHistory(store.selectedID) })
                     }
                 }
             }
@@ -254,12 +277,14 @@ struct NoteView: View {
     }
 
     private func select(_ note: SpotterNote) {
+        guard presentation.historyPage == nil else { return }
         presentation.showingSettings = false
         store.select(note)
         store.requestEditorFocus()
     }
 
     private func navigate(_ direction: NoteNavigationDirection) {
+        guard presentation.historyPage == nil else { return }
         requestedDirection = direction == .next ? 1 : -1
         _ = store.selectAdjacent(direction)
     }
@@ -312,6 +337,7 @@ private struct NotePage: View {
     let moving: Bool
     let stretch: CGFloat
     let navigate: (NoteNavigationDirection) -> Void
+    var preview = false
     @State private var focus = NoteEditorFocus()
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -368,24 +394,31 @@ private struct NotePage: View {
 
     private var editorContent: some View {
         VStack(spacing: 0) {
-            NoteTitleLine(title: note.title, tint: glassTint, focus: focus,
-                          setTitle: { store.setTitle($0, for: note.id) })
+            Group {
+                if preview {
+                    Text(note.title).font(.system(size: 24, weight: .bold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    NoteTitleLine(title: note.title, tint: glassTint, focus: focus,
+                                  setTitle: { store.setTitle($0, for: note.id) })
+                }
+            }
             .padding(.horizontal, Theme.Spacing.xxl)
             // The toolbar already leaves 4 pt below its buttons and the editor has a 6 pt inset.
             .padding(.top, Theme.Spacing.xl)
             .padding(.bottom, Theme.Spacing.sm)
             .shadow(color: needsTextShadow ? Theme.Colors.textHalo : .clear, radius: 1.5)
-            PageImages(store: store, note: note).padding(.horizontal, Theme.Spacing.xxl)
+            PageImages(store: store, note: note, readOnly: preview).padding(.horizontal, Theme.Spacing.xxl)
             NoteMarkdownEditor(
-                text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
+                text: preview ? .constant(note.content) : Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
                 noteID: note.id,
                 tint: glassTint,
                 background: appearance.background, showsTextShadow: needsTextShadow,
                 focusRequest: store.editorFocusRequest,
                 active: active,
-                positions: store.positions, focus: focus,
-                onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
-                onPasteFile: { url in store.attach(to: note.id) { try $0.save(file: url) } },
+                positions: preview ? nil : store.positions, focus: focus,
+                onPasteImage: preview ? nil : { data in store.attach(to: note.id) { try $0.save(data) } },
+                onPasteFile: preview ? nil : { url in store.attach(to: note.id) { try $0.save(file: url) } },
                 onNavigate: navigate)
             .frame(maxHeight: .infinity)
         }
@@ -396,6 +429,27 @@ private struct NotePage: View {
 /// The editor moves away from the pointer during a swipe. Track the entire
 /// gesture in the stationary window, including release and trailing momentum.
 final class NoteWindow: NSWindow {
+    private var editorFrame: NSRect?
+
+    func resizeForHistory(_ open: Bool) {
+        if open, editorFrame == nil, let bounds = screen?.visibleFrame {
+            makeFirstResponder(nil)
+            editorFrame = frame
+            setFrameAutosaveName("")
+            let width = min(bounds.width, max(475, frame.width))
+            let height = min(bounds.height, max(613, frame.height))
+            let x = max(bounds.minX, min(frame.midX - width / 2, bounds.maxX - width))
+            let y = max(bounds.minY, min(frame.midY - height / 2, bounds.maxY - height))
+            minSize = NSSize(width: 360, height: 360)
+            setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        } else if !open, let original = editorFrame {
+            editorFrame = nil
+            minSize = NSSize(width: Theme.Size.noteWindowMinimumWidth, height: Theme.Size.noteWindowMinimumHeight)
+            setFrame(original, display: true)
+            setFrameAutosaveName("HexjotNotes")
+        }
+    }
+
     enum Swipe {
         case preview(CGFloat?)
         case commit(NoteNavigationDirection)
@@ -444,5 +498,160 @@ final class NoteWindow: NSWindow {
         if phase.contains(.cancelled) { return .cancelled }
         if phase.contains(.changed) || phase.contains(.stationary) { return .changed }
         return .idle
+    }
+}
+
+private struct HistoryBrowser: View {
+    @ObservedObject var store: NoteStore
+    let page: UUID
+    let back: () -> Void
+    @State private var selection: UUID?
+    @State private var query = ""
+    @State private var searching = false
+    @FocusState private var searchFocus: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var versions: [NoteVersion] {
+        var previous = store.notes.first { $0.id == page }
+        return store.history.filter { version in
+            guard version.note.id == page else { return false }
+            defer { previous = version.note }
+            guard previous?.sameContents(as: version.note) != true else { return false }
+            return query.isEmpty || version.note.title.localizedStandardContains(query)
+                || version.note.content.localizedStandardContains(query)
+        }
+    }
+
+    var body: some View {
+        let entries = versions
+        let index = entries.firstIndex { $0.id == selection } ?? 0
+        let current = entries.isEmpty ? nil : entries[index]
+        GeometryReader { geo in
+            let inset = min(126, geo.size.height * 0.206)
+            ZStack {
+                VisualEffectView(material: .hudWindow)
+                Color.black.opacity(0.15)
+                if let current {
+                    let shape = RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+                    NotePage(store: store, note: current.note, active: false, moving: false,
+                             stretch: 0, navigate: { _ in }, preview: true)
+                        .id(current.id)
+                        .background(.background)
+                        .clipShape(shape)
+                        .shadow(color: .black.opacity(0.21), radius: 16, y: 4)
+                        .background {
+                            if entries.count > 1 {
+                                shape.fill(.background).opacity(0.9)
+                                    .padding(.horizontal, 28).offset(y: -12)
+                            }
+                        }
+                        .transition(.opacity)
+                        .padding(.horizontal, 48)
+                        .padding(.vertical, inset)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: current.id)
+                    if entries.count > 1 {
+                        VersionRail(index: index, count: entries.count) { selection = entries[$0].id }
+                            .frame(width: 40, height: 196)
+                            .padding(.trailing, 4)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    Button {
+                        store.restore(current)
+                        if store.imageError == nil { back() }
+                    } label: {
+                        Text("Revert").font(.system(size: 12, weight: .semibold))
+                            .frame(minWidth: 70, minHeight: 38).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, max(12, (inset - 46) / 2))
+                } else {
+                    ContentUnavailableView(query.isEmpty ? "No Earlier Versions" : "No Results",
+                                           systemImage: "clock.arrow.circlepath")
+                }
+                HStack {
+                    Button {
+                        if searching { searching = false; query = "" } else { back() }
+                    } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .medium))
+                            .frame(width: 36, height: 36).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel("Back")
+                    .keyboardShortcut(.cancelAction)
+                    Spacer()
+                }
+                .overlay {
+                    if searching {
+                        TextField("Search versions", text: $query).focused($searchFocus)
+                            .onAppear { searchFocus = true }
+                            .padding(.horizontal, 50)
+                    } else if let current {
+                        VStack(spacing: 1) {
+                            Text(current.date, format: .verbatim("\(year: .twoDigits)/\(month: .twoDigits)/\(day: .twoDigits)",
+                                                                  locale: .current, timeZone: .current, calendar: .current))
+                                .fontWeight(.semibold)
+                            Text(current.date, format: .verbatim("\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+                                                                  locale: .current, timeZone: .current, calendar: .current))
+                        }
+                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.25), radius: 2)
+                    }
+                }
+                .padding(12)
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .background {
+            Button("Search versions") { searching = true; searchFocus = true }
+                .keyboardShortcut("f", modifiers: .command).opacity(0).accessibilityHidden(true)
+        }
+        .onAppear { selection = selection ?? current?.id }
+    }
+}
+
+private struct VersionRail: View {
+    let index: Int
+    let count: Int
+    let select: (Int) -> Void
+    @State private var origin: Int?
+    @State private var displacement: CGFloat = 0
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            ForEach(-7...7, id: \.self) { tick in
+                let offset = CGFloat(tick) * 14 + displacement
+                Rectangle().fill(.white)
+                    .frame(width: 16, height: 2)
+                    .opacity(max(0, 0.65 - abs(offset) / 145))
+                    .offset(y: offset)
+            }
+            Rectangle().fill(.white).frame(width: 24, height: 2)
+        }
+        .padding(.trailing, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            let start = origin ?? index
+            origin = start
+            let delta = drag.translation.height
+            let next = HistoryScrub.index(start: start, translation: delta, count: count)
+            displacement = max(-7, min(7, delta - CGFloat(next - start) * 14))
+            if next != index { select(next) }
+        }.onEnded { drag in
+            if abs(drag.translation.height) < 3 {
+                select(HistoryScrub.index(start: origin ?? index, translation: drag.location.y - 98, count: count))
+            }
+            origin = nil
+            displacement = 0
+        })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Version History")
+        .accessibilityValue("\(index + 1) / \(count)")
+        .accessibilityAdjustableAction { direction in
+            select(min(count - 1, max(0, index + (direction == .increment ? 1 : -1))))
+        }
     }
 }

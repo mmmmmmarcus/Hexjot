@@ -413,15 +413,46 @@ struct NoteTests {
         let store = NoteStore(fileURL: fileURL, defaults: defaults, now: { fixedDate })
         let pageIDs = store.notes.map(\.id)
         check("six distinct pages on a fresh install", 6, Set(pageIDs).count)
-        check("default markers are ordered keycaps", ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"],
+        check("default markers match the welcome page", ["⛷️", "☕️", "🌲", "🎧", "📚", "✈️"],
               store.notes.compactMap(\.emoji))
-        check("all keycaps pass the emoji picker validation", true,
+        check("all markers pass the emoji picker validation", true,
               store.notes.compactMap(\.emoji).allSatisfy(NoteEngine.isSingleEmoji))
         check("welcome opens first", pageIDs[0], store.selectedID)
-        check("first page introduces Hexjot", true, store.notes[0].title.contains("Hexjot"))
-        check("second page has a working example", true, store.notes[1].content.contains("- [ ]"))
-        check("last four titles and bodies are empty", true,
-              store.notes.suffix(4).allSatisfy { $0.title.isEmpty && $0.content.isEmpty })
+        check("welcome belongs to page one", pageIDs[0], store.welcomeNote?.id)
+        check("welcome uses black glass", NoteTint.black, store.selectedNote?.tint)
+        check("welcome contains Markdown", true, store.notes[0].content.contains("- "))
+        check("five editors start blank", true, store.notes.dropFirst().allSatisfy { !$0.canClear })
+        await store.flush()
+        check("welcome survives restart", pageIDs[0],
+              NoteStore(fileURL: fileURL, defaults: defaults).welcomeNote?.id)
+
+        let replaySuite = "hexjot.replay.\(UUID().uuidString)"
+        let replayDefaults = UserDefaults(suiteName: replaySuite)!
+        defer { replayDefaults.removePersistentDomain(forName: replaySuite) }
+        let replayFile = directory.appendingPathComponent("replay.json")
+        let replay = NoteStore(fileURL: replayFile, defaults: replayDefaults)
+        replay.select(replay.notes[2])
+        replay.replayWelcome()
+        check("opens existing welcome", pageIDs[0], replay.selectedID)
+        check("opening welcome is not an edit", 0, replay.syncSnapshot.notes.count)
+        replay.updateSelectedContent("Keep this note")
+        replay.setBackgroundStyle(.linedPaper)
+        let edited = replay.notes[0]
+        replay.replayWelcome()
+        check("restore uses an empty note", pageIDs[1], replay.selectedID)
+        check("restore preserves the edited first note", edited, replay.notes[0])
+        check("restore preserves its paper", NoteBackgroundStyle.linedPaper, replay.appearance(for: edited.id).background)
+        replay.clear(pageIDs[1])
+        await replay.flush()
+        let afterClear = NoteStore(fileURL: replayFile, defaults: replayDefaults)
+        check("cleared welcome stays gone", nil, afterClear.welcomeNote)
+        check("edited welcome survives restart", "Keep this note", afterClear.notes[0].content)
+        for id in pageIDs { afterClear.updateContent("Occupied", for: id) }
+        let full = afterClear.notes
+        check("restore refuses a full set", false, afterClear.replayWelcome())
+        check("restore leaves full set unchanged", full, afterClear.notes)
+        await afterClear.flush()
+
         check("untouched pages do not overwrite cloud data", 0, store.syncSnapshot.notes.count)
         check("new pages default to 42 percent transparency", 0.42, store.windowTransparency)
         store.setWindowTransparency(0.35)
@@ -443,6 +474,14 @@ struct NoteTests {
         check("background defaults to plain", NoteBackgroundStyle.plain, store.backgroundStyle)
         store.setBackgroundStyle(.linedPaper)
         check("background switches to lined paper", NoteBackgroundStyle.linedPaper, store.backgroundStyle)
+        check("lined paper starts white", LinedPaperColor.white, store.linedPaperColor)
+        store.setLinedPaperColor(.yellow)
+        store.setBackgroundStyle(.plain)
+        check("glass keeps its own tint", NoteTint.black, store.selectedNote?.tint)
+        store.setBackgroundStyle(.linedPaper)
+        check("returning to lined paper keeps yellow", LinedPaperColor.yellow, store.linedPaperColor)
+        store.setLinedPaperColor(.green)
+        check("paper color stays device-local", 0, store.syncSnapshot.notes.count)
         store.setTintStrength(0.3)
         check("paper preserves the snapped glass tint", 0.7, store.tintStrength)
         var titleChanges = 0
@@ -461,7 +500,9 @@ struct NoteTests {
         store.setTitle("Persisted\n", for: store.selectedID!)
         check("a title never holds a line break", "Persisted ", store.selectedNote?.title)
         store.setTitle("Persisted", for: store.selectedID!)
-        check("seven selectable tints", 7, NoteTint.selectable.count)
+        check("black is a preset", true, NoteTint.selectable.contains(.black))
+        check("black uses the existing RGB format", "#000000", NoteTint.black.rawValue)
+        check("black round trips", NoteTint.black, NoteTint(rawValue: "#000000"))
         check("nonfinite transparency is safe", 0.0, NoteAppearance.clamped(.nan))
         check("transparency upper bound", 0.95, NoteAppearance.clamped(2))
         check("transparency lower bound", 0.0, NoteAppearance.clamped(-1))
@@ -477,7 +518,9 @@ struct NoteTests {
         check("tint strength persists", 0.7, reopened.tintStrength)
         check("window transparency persists", 0.35, reopened.windowTransparency)
         check("background style persists", NoteBackgroundStyle.linedPaper, reopened.backgroundStyle)
+        check("green paper persists", LinedPaperColor.green, reopened.linedPaperColor)
         reopened.select(reopened.notes[1])
+        check("other notes still default to white", LinedPaperColor.white, reopened.linedPaperColor)
         check("page two keeps its own tint strength", 0.5, reopened.tintStrength)
         check("page two keeps its own transparency", 0.42, reopened.windowTransparency)
         check("page two keeps its own style", NoteBackgroundStyle.plain, reopened.backgroundStyle)
@@ -542,7 +585,7 @@ struct NoteTests {
         check("cleared tips stay empty after restart", ["", ""],
               [cleared.notes[1].title, cleared.notes[1].content])
         check("clearing keeps color and emoji", true,
-              cleared.notes[1].emoji == "2️⃣" && cleared.notes[1].tint == .blue)
+              cleared.notes[1].emoji == "☕️" && cleared.notes[1].tint == .blue)
         check("clearing syncs as a normal edit", "", cleared.syncSnapshot.notesByID[pageIDs[1]]?.content)
         check("clearing never creates tombstones", [], cleared.syncSnapshot.tombstones)
         check("cleared page stays selected", pageIDs[1], cleared.selectedID)
@@ -1018,6 +1061,8 @@ struct NoteTests {
         check("an older version is not newer", false, UpdateChecker.isNewer("0.0.9", than: "0.1.0"))
 
         // One sideways scroll gesture over the editor changes the Note at most once.
+        check("history previews fractional drags", 1.5, HistoryScrub.position(start: 1, translation: 7, count: 5))
+        check("reversing a partial drag is continuous", 1.25, HistoryScrub.position(start: 1.5, translation: -3.5, count: 5))
         check("history ignores sub-tick jitter", 2, HistoryScrub.index(start: 2, translation: 4, count: 7))
         check("dragging down previews older versions", 4, HistoryScrub.index(start: 2, translation: 28, count: 7))
         check("dragging up stops at newest", 0, HistoryScrub.index(start: 2, translation: -100, count: 7))

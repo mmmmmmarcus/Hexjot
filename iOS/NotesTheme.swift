@@ -26,11 +26,11 @@ enum NotesTheme {
         static let accessoryHairlineWidth: CGFloat = 1
         static let accessoryHairlineHeight: CGFloat = 20
         /// A marker's glyph is small; its tap target is a full fingertip tall.
-        static let markerWidth: CGFloat = 40
+        static let markerWidth: CGFloat = 36
         static let markerHeight: CGFloat = 44
-        static let markerEmoji: CGFloat = 22
-        static let markerDot: CGFloat = 7
-        static let markerDotSelected: CGFloat = 11
+        static let markerEmoji: CGFloat = 14.4
+        static let markerDot: CGFloat = 5
+        static let markerDotSelected: CGFloat = 8
         /// A todo box is body-text sized, far under a fingertip; the tap target grows by this much on every side.
         static let checkboxTapSlop: CGFloat = 12
     }
@@ -52,12 +52,14 @@ enum NotesTheme {
         static let accessoryHairline = UIColor.separator
 
         static func tintAccent(_ tint: NoteTint) -> UIColor {
-            adaptive(dark: darkTint(tint), light: lightTint(tint))
+            if tint == .black { return .white }
+            return adaptive(dark: darkTint(tint), light: lightTint(tint))
         }
 
         /// A Note with no title Emoji is marked by a dot: its tint, or a label grey when it has none.
         static func markerDot(_ tint: NoteTint?, isSelected: Bool) -> UIColor {
             guard let tint else { return isSelected ? .secondaryLabel : .tertiaryLabel }
+            if tint == .black { return isSelected ? .label : .secondaryLabel }
             guard !isSelected else { return tintAccent(tint) }
             return adaptive(
                 dark: darkTint(tint).withAlphaComponent(0.45), light: lightTint(tint).withAlphaComponent(0.45))

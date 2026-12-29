@@ -72,3 +72,19 @@
 "Search versions" = "搜索版本";
 "No Earlier Versions" = "没有更早的版本";
 "Revert" = "还原";
+"Open & close Hexjot" = "打开和关闭 Hexjot";
+"Status" = "状态";
+"Sync Now" = "立即同步";
+"Version %@" = "版本 %@";
+"Black" = "黑色";
+
+"What’s Hexjot?" = "Hexjot 是什么？";
+"Nice features" = "实用功能";
+"Markdown style editing" = "Markdown 风格编辑";
+"iOS and iPadOS" = "支持 iOS 和 iPadOS";
+"Continue" = "继续";
+"Restore welcome note" = "恢复欢迎笔记";
+"Open welcome note" = "打开欢迎笔记";
+"All six notes are in use" = "六篇笔记均已使用";
+"Clear a note before restoring the welcome note." = "请先清空一篇笔记，再恢复欢迎笔记。";
+"White" = "白色";

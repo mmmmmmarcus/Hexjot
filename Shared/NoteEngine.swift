@@ -6,7 +6,9 @@ enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
     case red, orange, yellow, green, mint, blue, purple, pink, graphite
     case custom(UInt8, UInt8, UInt8)
 
-    static let selectable: [Self] = [.red, .orange, .yellow, .green, .blue, .purple, .pink]
+    // Use the existing RGB representation so older clients can read this preset.
+    static let black = Self.custom(0, 0, 0)
+    static let selectable: [Self] = [.black, .red, .orange, .yellow, .green, .mint, .blue, .purple]
 
     // Both the JSON archive and CloudKit store a single string. Keep the original
     // names (including legacy colors) and use six sRGB hex digits for custom tints.
@@ -44,7 +46,7 @@ enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
         }
     }
 
-    var displayName: String { rawValue.capitalized }
+    var displayName: String { self == .black ? "Black" : rawValue.capitalized }
 }
 
 /// Preserve the existing plain and linedPaper preference values.
@@ -56,12 +58,18 @@ enum NoteBackgroundStyle: String, Codable, CaseIterable, Sendable {
 }
 
 /// These are local presentation preferences. Only tint is part of the synced note.
+enum LinedPaperColor: String, Codable, CaseIterable, Sendable {
+    case white, yellow, green
+}
+
 struct NoteAppearance: Codable, Equatable, Sendable {
     var background: NoteBackgroundStyle
     var transparency: Double
     var paper: NoteBackgroundStyle
     // Older per-page preferences predate the Mac tint slider.
     var tintStrength: Double?
+    // Older page preferences have no paper color and retain their neutral background.
+    var linedPaperColor: LinedPaperColor?
 
     // Normalize older continuous slider values on read, including during page swipes.
     var glassStrength: Double { Self.snappedStrength(tintStrength ?? 0.5) }

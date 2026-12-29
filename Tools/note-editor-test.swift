@@ -60,7 +60,7 @@ struct NoteEditorTests {
         for name in [NSAppearance.Name.aqua, .darkAqua] {
             NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
                 let neutral: NSColor = name == .aqua ? .black : .white
-                let accent = tint.map { NSColor(Theme.Colors.noteTintAccent($0)) }
+                let accent = tint == .black ? NSColor.white : tint.map { NSColor(Theme.Colors.noteTintAccent($0)) }
                 let caret = accent ?? neutral.withAlphaComponent(0.75)
                 let highlight = accent?.withAlphaComponent(0.35)
                     ?? neutral.withAlphaComponent(name == .aqua ? 0.18 : 0.24)
@@ -109,6 +109,10 @@ struct NoteEditorTests {
                                         focus: focus, onNavigate: { _ in })
         coordinator.update(from: tinted)
         checkSelection(view, tint: .mint)
+        let black = NoteMarkdownEditor(text: editor.$text, noteID: document.id, tint: .black,
+                                       focus: focus, onNavigate: { _ in })
+        coordinator.update(from: black)
+        checkSelection(view, tint: .black)
         tinted.showsTint = false
         coordinator.update(from: tinted)
         checkSelection(view, tint: nil)

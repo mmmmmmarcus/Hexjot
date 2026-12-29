@@ -26,6 +26,8 @@ private struct NoteArchive: Codable, Sendable {
     var notes: [SpotterNote]
     var tombstones: [NoteTombstone]?
     var untouchedPages: Set<UUID>?
+    // Keep the old archive key: nil uses legacy tips, false already dismissed the welcome.
+    var welcomePending: Bool?
     var history: [NoteVersion]?
     // Keep v3 ISO dates readable by older clients. Their second-level precision
     // alone would roll an offline edit back behind an earlier CloudKit change.
@@ -44,12 +46,29 @@ private struct NoteArchive: Codable, Sendable {
 /// Untouched pages have the same IDs on every device. Keep them local until
 /// edited so they never compete with user content fetched from iCloud.
 private struct NotePages {
-    static let markers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]
+    static let markers = ["⛷️", "☕️", "🌲", "🎧", "📚", "✈️"]
+    static let legacyMarkers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]
     var visible: [SpotterNote] = []
     var overflow: [SpotterNote]
     var untouched: Set<UUID> = []
 
-    init(notes: [SpotterNote], deleted: Set<UUID>, now: Date) {
+    static let welcome = (
+        title: String(localized: "Welcome to Hexjot"),
+        body: """
+        **\(String(localized: "What’s Hexjot?"))**
+
+        \(String(localized: "You have six notes. When they’re full, clear one you no longer need and start fresh."))
+
+        **\(String(localized: "Nice features"))**
+
+        - \(String(localized: "Markdown style editing"))
+        - \(String(localized: "Sync with iCloud"))
+        - \(String(localized: "iOS and iPadOS"))
+        """
+    )
+
+    init(notes: [SpotterNote], deleted: Set<UUID>, now: Date, welcomePending: Bool?) {
+        let useLegacyDefaults = welcomePending == nil
         // Older builds could delete a page. Keep its tombstone and use the same
         // successor on every device, without bringing back cleared instructions.
         let ids = Self.markers.indices.map { index in
@@ -73,9 +92,17 @@ private struct NotePages {
             if let note = byID[id] ?? legacy.popLast() {
                 visible.append(note)
             } else {
-                let (title, body) = generation == 0 ? Self.intro(at: index) : ("", "")
-                visible.append(SpotterNote(id: id, emoji: Self.markers[index], title: title,
-                                           content: body, createdAt: now))
+                let (title, body): (String, String)
+                if generation == 0 && useLegacyDefaults {
+                    (title, body) = Self.intro(at: index)
+                } else if generation == 0 && index == 0 && welcomePending == true {
+                    (title, body) = Self.welcome
+                } else {
+                    (title, body) = ("", "")
+                }
+                visible.append(SpotterNote(id: id, emoji: (useLegacyDefaults ? Self.legacyMarkers : Self.markers)[index], title: title,
+                                           content: body, createdAt: now,
+                                           tint: !useLegacyDefaults && index == 0 && generation == 0 ? .black : nil))
                 untouched.insert(id)
             }
         }
@@ -152,6 +179,30 @@ final class NoteStore: ObservableObject {
     let images: NoteImages
     let positions: NotePositions
     let isNewArchive: Bool
+    private let welcomePending: Bool?
+
+    var welcomeNote: SpotterNote? {
+        notes.first { $0.title == NotePages.welcome.title && $0.content == NotePages.welcome.body }
+    }
+
+    @discardableResult
+    func replayWelcome() -> Bool {
+        if let welcomeNote {
+            select(welcomeNote)
+            return true
+        }
+        // Restoring the example is a normal edit. Never replace text or attachments.
+        guard let blank = notes.first(where: { !$0.canClear }) else { return false }
+        select(blank)
+        setBackgroundStyle(.plain)
+        edit(blank.id, immediately: true) {
+            $0.title = NotePages.welcome.title
+            $0.content = NotePages.welcome.body
+            $0.tint = .black
+        }
+        return true
+    }
+
     private(set) var historyRevision: UInt = 0
     @Published private(set) var history: [NoteVersion] {
         didSet { historyRevision &+= 1 }
@@ -175,9 +226,15 @@ final class NoteStore: ObservableObject {
     func appearance(for id: UUID) -> NoteAppearance {
         return appearances[id.uuidString] ?? initialAppearance
     }
+    func surface(for note: SpotterNote) -> (appearance: NoteAppearance, tint: NoteTint?) {
+        let style = appearance(for: note.id)
+        return (style, style.background == .plain ? note.tint : nil)
+    }
+
     var windowTransparency: Double { NoteAppearance.clamped(appearance.transparency) }
     var tintStrength: Double { appearance.glassStrength }
     var backgroundStyle: NoteBackgroundStyle { appearance.background }
+    var linedPaperColor: LinedPaperColor { appearance.linedPaperColor ?? .white }
     var preferredPaper: NoteBackgroundStyle { appearance.paper.isPaper ? appearance.paper : .linedPaper }
     @Published private(set) var selectedID: UUID? {
         didSet {
@@ -230,6 +287,8 @@ final class NoteStore: ObservableObject {
             return try? JSONDecoder().decode(NoteAppearance.self, from: data)
         } ?? [:]
         let archive = Self.load(from: resolvedURL)
+        let pending = isNewArchive ? true : archive.welcomePending
+        welcomePending = pending
         let cutoff = now().addingTimeInterval(-NoteVersion.retention)
         let retained = (archive.history ?? []).filter { $0.date > cutoff }
         history = retained
@@ -240,7 +299,7 @@ final class NoteStore: ObservableObject {
             uniqueKeysWithValues: (archive.tombstones ?? []).map { ($0.id, $0) })
         let pages = NotePages(
             notes: archive.notes.filter { archive.untouchedPages?.contains($0.id) != true },
-            deleted: Set(tombstones.keys), now: now())
+            deleted: Set(tombstones.keys), now: now(), welcomePending: pending)
         notes = pages.visible
         overflow = pages.overflow
         untouchedPages = pages.untouched
@@ -315,6 +374,11 @@ final class NoteStore: ObservableObject {
     func setTintStrength(_ value: Double) {
         guard backgroundStyle == .plain, value.isFinite else { return }
         updateAppearance { $0.tintStrength = NoteAppearance.snappedStrength(value) }
+    }
+
+    func setLinedPaperColor(_ color: LinedPaperColor) {
+        guard backgroundStyle == .linedPaper else { return }
+        updateAppearance { $0.linedPaperColor = color }
     }
 
     func setBackgroundStyle(_ style: NoteBackgroundStyle) {
@@ -461,7 +525,7 @@ final class NoteStore: ObservableObject {
         let merged = NoteSyncMerge.merging(syncSnapshot, with: remote)
         let position = notes.firstIndex { $0.id == selectedID } ?? 0
         tombstones = merged.tombstonesByID
-        let pages = NotePages(notes: merged.notes, deleted: Set(tombstones.keys), now: now())
+        let pages = NotePages(notes: merged.notes, deleted: Set(tombstones.keys), now: now(), welcomePending: welcomePending)
         for previous in notes where !untouchedPages.contains(previous.id) && previous.canClear {
             if let page = pages.visible.first(where: { $0.id == previous.id }),
                !page.sameContents(as: previous) {
@@ -521,7 +585,7 @@ final class NoteStore: ObservableObject {
         NoteArchive(
             version: 3, notes: notes + overflow,
             tombstones: tombstones.values.sorted { $0.deletedAt > $1.deletedAt },
-            untouchedPages: untouchedPages, history: history)
+            untouchedPages: untouchedPages, welcomePending: welcomePending, history: history)
     }
 
     private func notifySyncSnapshotChanged() {

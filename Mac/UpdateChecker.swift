@@ -75,6 +75,19 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    func checkFromMenu() async {
+        await check()
+        let alert = NSAlert()
+        alert.messageText = statusText
+        if case .available(let version, _) = state {
+            alert.addButton(withTitle: "Download \(version)")
+            alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
+            if alert.runModal() == .alertFirstButtonReturn { download() }
+        } else {
+            alert.runModal()
+        }
+    }
+
     func download() {
         if case .available(_, let url) = state { NSWorkspace.shared.open(url) }
     }

@@ -6,6 +6,8 @@ struct NotesRootView: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var sync: NoteCloudSyncManager
 
+    @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var noteToClear: SpotterNote?
     @State private var showingAppearance = false
     @State private var isShowingSettings = false
@@ -16,7 +18,6 @@ struct NotesRootView: View {
     @State private var photos: [PhotosPickerItem] = []
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pendingAction: MobileNoteTools.Action?
     @State private var pendingClear: SpotterNote?
     @State private var pendingHistory = false
     @State private var optionsHeight: CGFloat = 450
@@ -40,13 +41,24 @@ struct NotesRootView: View {
         }
     }
 
+    private var optionsButton: some View {
+        NoteNavigationButton(symbol: "ellipsis", label: "Note Options") {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                            to: nil, from: nil, for: nil)
+            showingAppearance = true
+        }
+        .contextMenu { MobileNoteTools(action: open) }
+    }
+
     var body: some View {
         TabView(selection: selection) {
             MobileSettingsView(sync: sync) { isShowingSettings = false }
+                .environment(\.colorScheme, systemScheme)
                 .tag(nil as UUID?)
             ForEach(store.notes) { note in
                 MobileNotePage(store: store, note: note,
                                active: !isShowingSettings && store.selectedID == note.id)
+                    .environment(\.colorScheme, systemScheme)
                     .tag(Optional(note.id))
             }
         }
@@ -55,24 +67,27 @@ struct NotesRootView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if !isShowingSettings {
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID, select: store.select)
-                            .padding(.horizontal, 8)
-                            .glassEffect()
-                        Button("Note Options", systemImage: "ellipsis") {
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                                            to: nil, from: nil, for: nil)
-                            showingAppearance = true
+                    NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID, select: store.select)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, NoteNavigationLayout.usesRightSidebar ? 12 : 50)
+                        .overlay(alignment: .trailing) {
+                            if !NoteNavigationLayout.usesRightSidebar {
+                                optionsButton.padding(.trailing, 6)
+                            }
                         }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.glass)
-                        .controlSize(.large)
-                        .contextMenu { MobileNoteTools(action: open) }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                        .padding(.top, 4)
                     SyncBanner(sync: sync, showSync: { open(.settings) })
                 }
+            }
+        }
+        .overlay(alignment: layoutDirection == .rightToLeft ? .leading : .trailing) {
+            if NoteNavigationLayout.usesRightSidebar && !isShowingSettings {
+                optionsButton.padding(.horizontal, 6)
+            }
+        }
+        .transformEnvironment(\.colorScheme) { scheme in
+            if !isShowingSettings, let note = store.selectedNote, store.surface(for: note).tint == .black {
+                scheme = .dark
             }
         }
         // The page controller clips individual backgrounds at its safe-area bounds.
@@ -80,7 +95,7 @@ struct NotesRootView: View {
             if isShowingSettings {
                 Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
             } else if let note = store.selectedNote {
-                NoteSurface(note: note, appearance: store.appearance(for: note.id))
+                NoteSurface(surface: store.surface(for: note))
                     .ignoresSafeArea()
             }
         }
@@ -109,8 +124,6 @@ struct NotesRootView: View {
         }
         .clearNoteAlert($noteToClear, store: store)
         .sheet(isPresented: $showingAppearance, onDismiss: {
-            if let action = pendingAction { open(action) }
-            pendingAction = nil
             noteToClear = pendingClear
             pendingClear = nil
             if pendingHistory { showingHistory = true }
@@ -118,16 +131,14 @@ struct NotesRootView: View {
         }) {
             ScrollView {
                 NoteOptionsPanel(store: store, clear: { pendingClear = $0 },
-                                 history: { pendingHistory = true },
-                                 tools: MobileNoteTools { action in
-                    pendingAction = action
-                    showingAppearance = false
-                })
+                                 history: { pendingHistory = true })
                 .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
                     optionsHeight = $0
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .presentationSizing(.form)
+            .presentationCompactAdaptation(.sheet)
             .presentationDetents([.height(optionsHeight), .large])
             .presentationDragIndicator(.visible)
         }
@@ -141,9 +152,9 @@ private struct MobileNotePage: View {
     let active: Bool
     @FocusState private var titleFocused: Bool
     var body: some View {
-        let appearance = store.appearance(for: note.id)
-        let style = appearance.background
-        let tint = style == .plain ? note.tint : nil
+        let surface = store.surface(for: note)
+        let style = surface.appearance.background
+        let tint = surface.tint
         let accent = tint.map { Color(uiColor: NotesTheme.Colors.tintAccent($0)) }
         VStack(spacing: 0) {
             NoteTitleHeader(title: note.title, setTitle: { store.setTitle($0, for: note.id) },
@@ -166,22 +177,24 @@ private struct MobileNotePage: View {
                 onTitle: { titleFocused = true })
         }
         .onChange(of: active) { if !active { titleFocused = false } }
-        .background { NoteSurface(note: note, appearance: appearance) }
+        .background { NoteSurface(surface: surface) }
+        .transformEnvironment(\.colorScheme) { if tint == .black { $0 = .dark } }
     }
 }
 
 private struct NoteSurface: View {
-    let note: SpotterNote
-    let appearance: NoteAppearance
+    let surface: (appearance: NoteAppearance, tint: NoteTint?)
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let (appearance, tint) = surface
         let style = appearance.background
-        let tint = style == .plain ? note.tint : nil
         let accent = tint.map { Color(uiColor: NotesTheme.Colors.tintAccent($0)) }
         ZStack {
-            if style.isPaper {
+            if style == .linedPaper {
+                LinedPaperFill(color: appearance.linedPaperColor ?? .white)
+            } else if style.isPaper {
                 Color(uiColor: NotesTheme.Colors.paperBackground)
                 NotebookTexture(style: style)
             } else {
@@ -189,20 +202,21 @@ private struct NoteSurface: View {
                 let neutral = Color(uiColor: .systemBackground)
                 neutral
                 if !reduceTransparency {
-                    LinearGradient(colors: [.cyan.opacity(0.15), .clear, .indigo.opacity(0.12)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
                     if style == .plain {
                         Color.clear.glassEffect(.regular, in: Rectangle())
-                            .opacity(1 - appearance.transparency)
+                            .opacity(0.7)
                     }
                 }
-                if style == .plain {
+                if tint == .black {
+                    BlackGlassWash(strength: appearance.glassStrength)
+                } else if style == .plain {
                     neutral.mix(with: accent ?? neutral, by: appearance.glassStrength)
                         .opacity(0.36)
                         .animation(reduceMotion ? nil : NoteAppearancePanel.tintAnimation, value: tint)
                 }
             }
         }
+        .transformEnvironment(\.colorScheme) { if tint == .black { $0 = .dark } }
         .allowsHitTesting(false)
     }
 }

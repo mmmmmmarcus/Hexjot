@@ -7,12 +7,8 @@ struct HexjotApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if model.setup == .onboarding {
-                OnboardingView(finish: model.finishSetup)
-            } else {
-                NotesRootView(store: model.store, sync: model.sync)
-                    .environmentObject(model)
-            }
+            NotesRootView(store: model.store, sync: model.sync)
+                .environmentObject(model)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {

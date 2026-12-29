@@ -14,8 +14,7 @@ struct HexjotApp: App {
                 }
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") {
-                        workspace.show(settings: true)
-                        Task { await workspace.updates.check() }
+                        Task { await workspace.updates.checkFromMenu() }
                     }
                 }
                 CommandGroup(replacing: .newItem) {
@@ -88,9 +87,11 @@ final class Workspace: NSObject, NSApplicationDelegate {
                                                      height: Theme.Size.noteWindowHeight),
                                  styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
-            presentation.resizeForHistory = { [weak panel] open in panel?.resizeForHistory(open) }
+            presentation.resizeForHistory = { [weak panel] open in panel?.resizeForHistory(open) ?? .zero }
             let view = NoteView(store: store, presentation: presentation, swipes: panel.swipes,
-                                settings: SettingsView(hotKeys: hotKeys, sync: sync, updates: updates)) {
+                                settings: SettingsView(hotKeys: hotKeys, sync: sync, updates: updates, store: store) { [presentation] in
+                                    presentation.showingSettings = false
+                                }) {
                 [weak self] in self?.window?.close()
             }
             let host = NSHostingView(rootView: view)

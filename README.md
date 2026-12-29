@@ -4,7 +4,7 @@ Standalone floating Markdown notes for macOS 26 and iOS 26. The two targets comp
 
 Use Xcode 26 and XcodeGen. Run `xcodegen generate` after adding files, then build Hexjot or HexjotMobile. Run `bash Tools/test.sh` for the standalone harnesses.
 
-Hexjot has six reusable notes in a fixed order. A fresh install starts with a welcome, advanced tips and four blank pages. Use the numbered emoji to switch pages. Clear Note removes the title, body and images while keeping the page, emoji and color. Untouched pages are local defaults until edited. Existing notes keep their IDs and customizations. If an older archive exceeds the available spaces, the most recently created legacy notes are shown and the rest remain in the archive and sync data.
+Hexjot has six reusable notes in a fixed order. On a fresh install the first note is an editable Markdown welcome on black glass. Use the emoji to switch pages. Settings can reopen the welcome or restore it in an empty note. Clear Note removes the title, body and images while keeping the page, emoji and color. Untouched pages are local defaults until edited. Existing notes keep their IDs and customizations. If an older archive exceeds the available spaces, the most recently created legacy notes are shown and the rest remain in the archive and sync data.
 
 On Mac, Control-Option-Command-Period toggles the window. Command-0 shows the window. Use the Notes menu to switch notes, or swipe horizontally over the editor to slide the title, images and text together with the paper and preview the adjacent page. Release after a fifth of the window width (up to 112 pt) or flick to switch. A short, slow swipe returns to the current note. Press Command-Comma (⌘,), swipe right from the first note, or choose Settings from the three-dot button’s context menu to open Settings in the same window. Swiping past the last note springs back. Settings shows the iCloud sync status.
 
@@ -28,7 +28,7 @@ On Mac, the first line is a fixed-style title. Return or Down moves to the start
 
 On Mac, click the three-dot button to change the emoji, choose a background, adjust tint strength, clear the note or view its cleared versions. Right-click the glass preview for Clear, the blank preview for Dots or Grid, or the three-dot button for Add Image and Settings. Only Glass shows color controls. Tint strength snaps from 10% to 100% in 10% steps. The selected color syncs with the note, and tint strength stays on this Mac.
 
-On iPhone and iPad, swipe horizontally to turn the entire page. Swipe right from the first note for Settings. Tap **…** to change the emoji, choose a background, adjust the glass tint in 10% steps, or expand Transparency. Long-press the glass preview for Clear or the blank preview for Dots and Grid. The bottom buttons give access to Photos, Files, Find, Search and Settings. Long-press **…** for the same shortcuts.
+On iPhone and iPad, swipe horizontally to turn the entire page. Swipe right from the first note for Settings. Tap **…** to change the emoji, choose a background, adjust the glass tint in 10% steps, or open history in the customization sheet. On iPhone Duo, **…** sits on the right edge. On other iPhones and iPad, it sits at the top right. Long-press the glass preview for Clear or the blank preview for Dots and Grid. Long-press **…** for Photos, Files, Find, Search and Settings.
 
 Choose **… → View history…** to search the last 60 days, select a timestamp and preview or restore the title, text and images. Restoring backs up the current nonempty contents and keeps the page’s emoji and color. Hexjot saves versions after 30 seconds of inactivity, at five-minute intervals while typing, and before clearing or removing images.
 
@@ -46,13 +46,13 @@ On first launch the Mac app copies Jotter's `notes.json` and display preferences
 
 ## iCloud sync
 
-Notes sync through CloudKit, in the private database of container `iCloud.com.marcusfei.hexjot`. Every Mac, iPhone and iPad signed in to the same Apple Account syncs automatically. There is nothing to set up in the app.
+Notes sync through CloudKit, in the private database of container `iCloud.com.marcusfei.hexjot`. The Mac syncs automatically. On a new iPhone or iPad installation, choose Enable iCloud Sync in Settings to sync with devices signed in to the same Apple Account.
 
 - Each Note is one record in the `Notes` zone, named by the Note's id. The text and colour are stored as encrypted values.
 - Each page uses an ordered `images` asset list and an encrypted `imageIDs` string on its own Note record. A receiver verifies the SHA-256 identifiers before adopting new files. Deploy both fields in the production schema before release. Update all clients together so older builds do not drop attachment references.
 - The newer edit wins. A deletion always wins: deleting a Note replaces its record with a deletion record, so a device that was offline cannot bring it back.
 - `CKSyncEngine` handles scheduling, push notifications and retries. Its state and the last known server version of each Note are kept in `cloudkit-state-production.json` next to `notes.json`. Both targets explicitly use Production even when built locally. The first launch rebuilds sync state from the cloud and local notes, leaving the previous `cloudkit-state.json` untouched.
-- On first launch each device uploads its local Notes and merges what is already in iCloud. When signed out of iCloud, Notes stay on the device and upload after signing in.
+- When sync starts, each device uploads its local Notes and merges what is already in iCloud. When signed out of iCloud, Notes stay on the device and upload after signing in.
 - Both targets use automatic signing (team Q9MD524YL5) with the iCloud (CloudKit) and push entitlements. A Developer ID release of the Mac app needs a Developer ID provisioning profile that includes the same iCloud container. Before shipping, deploy the CloudKit schema from Development to Production in CloudKit Console.
 
 Earlier builds synced through a Markdown folder in iCloud Drive. That folder is no longer read or written, and it is left as it was.

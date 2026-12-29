@@ -1,5 +1,106 @@
 import SwiftUI
 
+struct NoteOptionsPanel: View {
+    @ObservedObject var store: NoteStore
+    #if os(iOS)
+    let clear: (SpotterNote) -> Void
+    #endif
+    let history: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pickingEmoji = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if let note = store.selectedNote {
+                HStack(spacing: 8) {
+                    Button { pickingEmoji = true } label: {
+                        Group {
+                            if let emoji = note.emoji {
+                                // Center the emoji ink within the 20-point font’s line box.
+                                Text(emoji).offset(y: 1)
+                            } else {
+                                Image(systemName: "face.smiling")
+                            }
+                        }
+                        .font(.system(size: 20))
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.12), in: Circle())
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(note.emoji == nil ? "Add Emoji" : "Change Emoji")
+                    .popover(isPresented: $pickingEmoji, arrowEdge: .bottom) {
+                        EmojiPicker(selected: note.emoji) { choice in
+                            store.setEmoji(choice, for: note.id)
+                            pickingEmoji = false
+                        }
+                    }
+                    .onChange(of: note.id) { pickingEmoji = false }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(note.displayTitle).font(.system(size: 15, weight: .bold))
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            if context.date.timeIntervalSince(note.updatedAt) < 60 {
+                                Text("Updated just now")
+                            } else {
+                                let relative = RelativeDateTimeFormatter().localizedString(
+                                    for: note.updatedAt, relativeTo: context.date)
+                                Text("Updated \(relative)")
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                }
+            }
+            NoteAppearancePanel(store: store)
+            VStack(spacing: 8) {
+                actionRow("Clear Note", icon: "eraser.fill") {
+                    #if os(iOS)
+                    if let note = store.selectedNote { clear(note) }
+                    #else
+                    if let id = store.selectedID { store.clear(id) }
+                    #endif
+                }
+                .disabled(store.selectedNote?.canClear != true)
+                actionRow("View history…", icon: "clock.arrow.circlepath", action: history)
+            }
+        }
+        #if os(iOS)
+        .font(.subheadline)
+        .padding(16)
+        .padding(.top, 8)
+        .frame(maxWidth: 360)
+        #else
+        .font(.system(size: 13))
+        .padding(16)
+        .frame(width: 320)
+        #endif
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func actionRow(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            dismiss()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).frame(width: 16)
+                Text(title).fontWeight(.semibold)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #else
+            .frame(height: 32)
+            #endif
+            .background(.primary.opacity(0.09), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// One live editor for the selected page, hosted in a popover on Mac and a sheet on iOS.
 struct NoteAppearancePanel: View {
     @ObservedObject var store: NoteStore
@@ -58,16 +159,6 @@ struct NoteAppearancePanel: View {
         }
     }
 
-    private static let colors: [(tint: NoteTint, color: Color)] = [
-        (.red, Color(red: 1, green: 69/255, blue: 69/255)),
-        (.orange, Color(red: 252/255, green: 140/255, blue: 15/255)),
-        (.yellow, Color(red: 1, green: 212/255, blue: 19/255)),
-        (.green, Color(red: 56/255, green: 218/255, blue: 100/255)),
-        (.mint, Color(red: 10/255, green: 243/255, blue: 1)),
-        (.blue, Color(red: 10/255, green: 153/255, blue: 1)),
-        (.purple, Color(red: 173/255, green: 73/255, blue: 250/255))
-    ]
-
     private var controls: some View {
         VStack(spacing: 20) {
             HStack(spacing: 12) {
@@ -75,8 +166,12 @@ struct NoteAppearancePanel: View {
                     Color(white: 0.60).opacity(0.32)
                         .glassEffect(.regular, in: Self.card)
                         .overlay {
-                            LinearGradient(colors: [.black.opacity(0.60), .black.opacity(0.20)],
-                                           startPoint: .top, endPoint: .bottom)
+                            if tint == .black {
+                                BlackGlassWash(strength: store.tintStrength)
+                            } else {
+                                LinearGradient(colors: [.black.opacity(0.60), .black.opacity(0.20)],
+                                               startPoint: .top, endPoint: .bottom)
+                            }
                         }
                 }
                 .contextMenu {
@@ -92,7 +187,9 @@ struct NoteAppearancePanel: View {
                         }
                         let margin = CGRect(x: 19.5, y: 0, width: 1, height: size.height)
                         context.fill(Path(margin), with: .color(Color(red: 219/255, green: 42/255, blue: 10/255)))
-                    }.background(.white)
+                    }
+                    .background(store.linedPaperColor.swatch)
+                    .animation(reduceMotion ? nil : Self.tintAnimation, value: store.linedPaperColor)
                 }
                 preview(.blankPaper, "Blank") {
                     Color(red: 1, green: 236/255, blue: 213/255)
@@ -106,12 +203,12 @@ struct NoteAppearancePanel: View {
             }
             if style == .plain {
                 VStack(spacing: 0) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         swatch(nil, .white)
-                        ForEach(Self.colors, id: \.tint) { item in
-                            swatch(item.tint, item.color)
+                        ForEach(NoteTint.selectable, id: \.self) { item in
+                            swatch(item, item.paletteColor)
                         }
-                        let customSelected = tint.map { value in !Self.colors.contains { $0.tint == value } } ?? false
+                        let customSelected = tint.map { value in !NoteTint.selectable.contains(value) } ?? false
                         swatchShape(AngularGradient(colors: [.blue, .purple, .red, .yellow, .green, .cyan, .blue],
                                                     center: .center), selected: customSelected)
                             .overlay {
@@ -129,7 +226,7 @@ struct NoteAppearancePanel: View {
                                               set: { store.setTintStrength($0 / 100) }),
                                in: 10...100, step: 10)
                             .accessibilityLabel("Tint")
-                            .tint(tint?.swatch ?? .primary)
+                            .tint(tint == .black ? .primary : tint?.swatch ?? .primary)
                         Text("\(Int((store.tintStrength * 100).rounded()))")
                             .bold().monospacedDigit().frame(width: 32, alignment: .trailing)
                     }
@@ -140,13 +237,24 @@ struct NoteAppearancePanel: View {
                     .accessibilityHidden(!showsStrength)
                     .disabled(!showsStrength)
                 }
+            } else if style == .linedPaper {
+                HStack(spacing: 8) {
+                    ForEach(LinedPaperColor.allCases, id: \.self) { color in
+                        let selected = store.linedPaperColor == color
+                        Button { store.setLinedPaperColor(color) } label: {
+                            swatchShape(color.swatch, selected: selected)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(color.label))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(Text(color.label))
+                    }
+                }
+                .animation(reduceMotion ? nil : Self.capsuleAnimation, value: store.linedPaperColor)
             }
         }
     }
 
-    private var check: some View {
-        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
-    }
 
     private static let card = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
@@ -208,12 +316,18 @@ struct NoteAppearancePanel: View {
         .help(Text(title))
     }
 
-    private func swatchShape(_ fill: some ShapeStyle, selected: Bool) -> some View {
+    private func swatchShape(_ fill: some ShapeStyle, selected: Bool, black: Bool = false) -> some View {
         Capsule()
             .fill(fill)
-            .overlay { Capsule().strokeBorder(.black.opacity(0.09), lineWidth: 2) }
-            .frame(width: selected ? 48 : 24, height: 24)
-            .overlay { if selected { check.transition(.identity) } }
+            .overlay { Capsule().strokeBorder(black ? .white.opacity(0.4) : .black.opacity(0.09), lineWidth: black ? 1 : 2) }
+            .frame(width: selected ? 36 : 24, height: 24)
+            .overlay {
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(black ? .white : .black)
+                        .transition(.identity)
+                }
+            }
             #if os(iOS)
             .frame(height: 44)
             .contentShape(Rectangle())
@@ -222,7 +336,7 @@ struct NoteAppearancePanel: View {
 
     private func swatch(_ value: NoteTint?, _ color: Color) -> some View {
         Button { setTint(value) } label: {
-            swatchShape(color, selected: tint == value)
+            swatchShape(color, selected: tint == value, black: value == .black)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(LocalizedStringKey(value?.displayName ?? "No Color")))
@@ -231,7 +345,71 @@ struct NoteAppearancePanel: View {
 
 }
 
+private extension LinedPaperColor {
+    var label: LocalizedStringKey {
+        switch self {
+        case .white: "White"
+        case .yellow: "Yellow"
+        case .green: "Green"
+        }
+    }
+
+    var swatch: Color {
+        switch self {
+        case .white: .white
+        case .yellow: Color(red: 1, green: 0.95, blue: 0.69)
+        case .green: Color(red: 0.81, green: 0.94, blue: 0.81)
+        }
+    }
+
+    var darkPaper: Color {
+        switch self {
+        case .white: Color(white: 41 / 255)
+        case .yellow: Color(red: 0.21, green: 0.18, blue: 0.09)
+        case .green: Color(red: 0.10, green: 0.19, blue: 0.14)
+        }
+    }
+}
+
+struct LinedPaperFill: View {
+    let color: LinedPaperColor
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Rectangle()
+            .fill(scheme == .dark ? color.darkPaper : color.swatch)
+            .animation(reduceMotion ? nil : NoteAppearancePanel.tintAnimation, value: color)
+    }
+}
+
+/// A translucent black wash over the platform blur, with a softer lower edge.
+struct BlackGlassWash: View {
+    let strength: Double
+
+    var body: some View {
+        LinearGradient(stops: [
+            .init(color: .black.opacity(0.82 + 0.16 * strength), location: 0),
+            .init(color: .black.opacity(0.74 + 0.20 * strength), location: 0.65),
+            .init(color: .black.opacity(0.40 + 0.40 * strength), location: 1)
+        ], startPoint: .top, endPoint: .bottom)
+    }
+}
+
 extension NoteTint {
+    fileprivate var paletteColor: Color {
+        switch self {
+        case .red: Color(red: 1, green: 69/255, blue: 69/255)
+        case .orange: Color(red: 252/255, green: 140/255, blue: 15/255)
+        case .yellow: Color(red: 1, green: 212/255, blue: 19/255)
+        case .green: Color(red: 56/255, green: 218/255, blue: 100/255)
+        case .mint: Color(red: 10/255, green: 243/255, blue: 1)
+        case .blue: Color(red: 10/255, green: 153/255, blue: 1)
+        case .purple: Color(red: 173/255, green: 73/255, blue: 250/255)
+        default: swatch
+        }
+    }
+
     var swatch: Color {
         switch self {
         case .red: .red

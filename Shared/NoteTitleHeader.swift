@@ -10,7 +10,7 @@ struct NoteTitleHeader: View {
     var body: some View {
         TextField("Title", text: Binding(get: { title }, set: { setTitle($0) }))
             .textFieldStyle(.plain)
-            .font(.title.bold())
+            .font(.system(size: 24, weight: .bold))
             .focused($focused)
             .onSubmit(moveToBody)
             .onKeyPress(.downArrow) {

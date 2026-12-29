@@ -5,68 +5,72 @@ struct SettingsView: View {
     @ObservedObject var hotKeys: HotKeyCenter
     @ObservedObject var sync: NoteCloudSyncManager
     @ObservedObject var updates: UpdateChecker
+    @ObservedObject var store: NoteStore
+    let replay: () -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Settings")
-                .font(.system(size: 24, weight: .bold))
-                .padding(.horizontal, Theme.Spacing.xxl)
-                .padding(.top, Theme.Spacing.xl)
-            preferences.scrollContentBackground(.hidden)
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder private var rowBackground: some View {
+        if colorScheme == .dark {
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .fill(.white.opacity(contrast == .increased ? 0.26 : 0.18))
+                .strokeBorder(.white.opacity(contrast == .increased ? 0.5 : 0.16))
         }
-        .padding(.top, Theme.Size.noteToolbarHeight)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private var preferences: some View {
-        Form {
-            Section("Shortcut") {
-                LabeledContent("Show or hide notes") {
-                    ShortcutRecorder(hotKeys: hotKeys)
-                }
-                if hotKeys.registrationFailed {
-                    Text("That shortcut is already used by another app. The previous one is kept.")
-                        .foregroundStyle(.red)
-                }
-            }
-
-            Section("iCloud Sync") {
-                LabeledContent("Status") {
-                    Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
-                        .foregroundStyle(sync.needsAttention ? .orange : .secondary)
-                }
-                HStack {
-                    Text("Notes sync through your private iCloud database to every Mac, iPhone and iPad signed in to the same Apple Account.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Sync Now") { Task { await sync.syncNow() } }
-                        .disabled(sync.isWorking || sync.account != .available)
-                }
-            }
-
-            Section {
-                LabeledContent("Version", value: updates.currentVersion)
-                HStack {
-                    Text(updates.statusText)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if case .available(let version, _) = updates.state {
-                        Button("Download \(version)") { updates.download() }
-                            .buttonStyle(.borderedProminent)
-                    } else {
-                        Button("Check Now") { Task { await updates.check() } }
-                            .disabled(updates.state == .checking)
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: Theme.Spacing.xl) {
+                    GroupBox {
+                        HStack {
+                            Text("Open & close Hexjot")
+                            Spacer()
+                            ShortcutRecorder(hotKeys: hotKeys)
+                        }
+                        .padding(.horizontal, Theme.Spacing.sm)
+                        .padding(.vertical, Theme.Spacing.lg)
+                        if hotKeys.registrationFailed {
+                            Text("That shortcut is already used by another app. The previous one is kept.")
+                                .foregroundStyle(.red)
+                        }
                     }
+                    .background { rowBackground }
+
+                    GroupBox {
+                        HStack {
+                            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                                Text("Status")
+                                Label(sync.statusText, systemImage: sync.needsAttention ? "exclamationmark.icloud" : "icloud")
+                                    .labelStyle(.titleAndIcon)
+                                    .font(.callout)
+                                    .foregroundStyle(sync.needsAttention ? Color.orange : Color.primary.opacity(0.80))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button("Sync Now") { Task { await sync.syncNow() } }
+                                .disabled(sync.isWorking || sync.account != .available)
+                        }
+                        .padding(.horizontal, Theme.Spacing.sm)
+                        .padding(.vertical, Theme.Spacing.lg)
+                    }
+                    .background { rowBackground }
                 }
-                Toggle("Check for updates automatically", isOn: $updates.checksAutomatically)
-            } header: {
-                Text("Updates")
-            } footer: {
-                ReplayOnboardingButton()
+                .padding(.horizontal, Theme.Spacing.xxl)
+                .padding(.top, 32)
+                .padding(.bottom, Theme.Spacing.xl)
             }
+
+            HStack(spacing: Theme.Spacing.xl) {
+                Text("Version \(updates.currentVersion)")
+                    .font(.caption)
+                    .foregroundStyle(.primary.opacity(0.8))
+                ReplayOnboardingButton(store: store, showNote: replay)
+            }
+            .padding(.bottom, Theme.Spacing.xxl)
         }
-        .formStyle(.grouped)
+        .padding(.top, Theme.Size.noteToolbarHeight)
     }
 }
 

@@ -4,7 +4,7 @@ import UIKit
 /// The iOS app's single owner, as `Workspace` is on the Mac: it holds the shared Note store and iCloud sync manager and drives them through the app's lifecycle.
 @MainActor
 final class NotesModel: ObservableObject {
-    enum Setup: String { case onboarding, local, cloud }
+    enum Setup: String { case local, cloud }
     private static let setupKey = "onboarding.setup"
     @Published private(set) var setup: Setup
     let store: NoteStore
@@ -21,9 +21,9 @@ final class NotesModel: ObservableObject {
     init() {
         let store = NoteStore()
         self.store = store
-        // Remember unfinished onboarding even after the store creates its archive.
+        // The inline welcome has no sync prompt. Keep sync opt-in for new installs.
         setup = UserDefaults.standard.string(forKey: Self.setupKey).flatMap(Setup.init)
-            ?? (store.isNewArchive ? .onboarding : .cloud)
+            ?? (store.isNewArchive || UserDefaults.standard.string(forKey: Self.setupKey) == "onboarding" ? .local : .cloud)
         sync = NoteCloudSyncManager(store: store, device: Self.device)
         UserDefaults.standard.set(setup.rawValue, forKey: Self.setupKey)
     }

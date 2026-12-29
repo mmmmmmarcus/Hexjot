@@ -38,7 +38,8 @@ enum Theme {
         static let noteCaret = adaptive(dark: .white.opacity(0.75), light: .black.opacity(0.75))
         static let noteSelection = adaptive(dark: .white.opacity(0.24), light: .black.opacity(0.18))
         static func noteTintAccent(_ tint: NoteTint) -> Color {
-            adaptive(dark: darkNoteTint(tint), light: lightNoteTint(tint))
+            if tint == .black { return .white }
+            return adaptive(dark: darkNoteTint(tint), light: lightNoteTint(tint))
         }
 
         /// Mix only the color. Coverage stays constant even with No Color selected.

@@ -342,7 +342,8 @@ final class NoteTextView: UITextView {
 
     private static let baseInset = UIEdgeInsets(
         top: NotesTheme.Spacing.xl, left: NotesTheme.Spacing.xxl, bottom: NotesTheme.Spacing.xxl,
-        right: NotesTheme.Spacing.xxl)
+        // Keep long lines and selection handles clear of the Duo sidebar.
+        right: NoteNavigationLayout.usesRightSidebar ? 56 : NotesTheme.Spacing.xxl)
 
     init() {
         // TextKit 1, built by hand so the layout manager is ours: decorations are drawn behind the text, never inserted into it.

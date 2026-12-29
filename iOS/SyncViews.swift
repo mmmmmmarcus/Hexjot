@@ -85,15 +85,20 @@ struct MobileSettingsView: View {
                 Section {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")
                 } footer: {
-                    ReplayOnboardingButton()
+                    ReplayOnboardingButton(store: model.store, showNote: dismiss)
                 }
             }
             .onAppear { letter = AppIconPicker.currentLetter }
-            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                ToolbarItem(placement: .principal) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 15, weight: .medium))
+                        .accessibilityLabel("Settings")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Show Notes", systemImage: "chevron.right", action: dismiss)
+                        .labelStyle(.iconOnly)
                 }
             }
         }

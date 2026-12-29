@@ -137,7 +137,13 @@ struct NoteSwipeTracker: Equatable, Sendable {
 }
 
 enum HistoryScrub {
+    static let spacing: CGFloat = 14
+
+    static func position(start: CGFloat, translation: CGFloat, count: Int) -> CGFloat {
+        max(0, min(CGFloat(count - 1), start + translation / spacing))
+    }
+
     static func index(start: Int, translation: CGFloat, count: Int) -> Int {
-        max(0, min(count - 1, start + Int((translation / 14).rounded())))
+        Int(position(start: CGFloat(start), translation: translation, count: count).rounded())
     }
 }

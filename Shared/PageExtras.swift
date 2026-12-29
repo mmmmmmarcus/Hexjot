@@ -38,13 +38,6 @@ extension View {
     func pageExtras(store: NoteStore, pickingImage: Binding<Bool>) -> some View {
         modifier(PageExtras(store: store, pickingImage: pickingImage))
     }
-
-    func pageExtras(store: NoteStore, pickingImage: Binding<Bool>, showingHistory: Binding<Bool>) -> some View {
-        pageExtras(store: store, pickingImage: pickingImage)
-            .sheet(isPresented: showingHistory) {
-                if let page = store.selectedID { PageHistory(store: store, page: page) }
-            }
-    }
 }
 
 private struct ImageTile: View {
@@ -131,99 +124,65 @@ struct PageImages: View {
     }
 }
 
-private struct PageHistory: View {
-    @ObservedObject var store: NoteStore
-    let page: UUID
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection: UUID?
-    @State private var query = ""
-
-    private var entries: [NoteVersion] {
-        var previous = store.notes.first { $0.id == page }
-        return store.history.filter { entry in
-            guard entry.note.id == page else { return false }
-            defer { previous = entry.note }
-            guard previous?.sameContents(as: entry.note) != true else { return false }
-            return query.isEmpty || entry.note.title.localizedStandardContains(query)
-                || entry.note.content.localizedStandardContains(query)
-        }
+// A single continuous distance drives both directions, including mid-drag reversals.
+struct VersionDepth: ViewModifier, Animatable {
+    var distance: CGFloat
+    let reduced: Bool
+    // Tall phone previews scale from the top so the next sheet stays visible.
+    var anchor: UnitPoint = .center
+    var lift: CGFloat = 38
+    nonisolated var animatableData: CGFloat {
+        get { distance }
+        set { distance = newValue }
     }
 
+    func body(content: Content) -> some View {
+        let behind = min(2, max(0, distance))
+        let front = min(1, max(0, -distance))
+        content
+            .scaleEffect(reduced ? 1 : 1 - 0.143 * behind + 0.046 * front, anchor: anchor)
+            .rotation3DEffect(.degrees(reduced ? 0 : -7 * front), axis: (1, 0, 0))
+            .offset(y: reduced ? 0 : -lift * behind + front * (76 + 24 * front))
+            .opacity(reduced ? (distance == 0 ? 1 : 0) :
+                max(0, min(1, 2 - behind) * (1 - behind * 0.12) * (1 - front * 1.48)))
+    }
+}
+
+struct VersionRail: View {
+    let index: Int
+    let position: CGFloat
+    let count: Int
+    let select: (CGFloat, Bool) -> Void
+    @State private var origin: CGFloat?
+
     var body: some View {
-        let versions = entries
-        let selected = versions.first { $0.id == selection } ?? versions.first
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Version History").font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        ZStack(alignment: .trailing) {
+            ForEach(-7...7, id: \.self) { tick in
+                let offset = (CGFloat(tick) + position - CGFloat(index)) * HistoryScrub.spacing
+                Rectangle().fill(.white)
+                    .frame(width: 16, height: 2)
+                    .opacity(max(0, 0.65 - abs(offset) / 145))
+                    .offset(y: offset)
             }
-            Text("Versions are kept for 60 days and sync when iCloud is enabled.")
-                .font(.callout).foregroundStyle(.secondary)
-            TextField("Search versions", text: $query).textFieldStyle(.roundedBorder)
-            if let selected {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 0) {
-                            ForEach(versions) { version in
-                                let active = selected.id == version.id
-                                Button {
-                                    selection = version.id
-                                    proxy.scrollTo(version.id, anchor: .center)
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        Text(version.date, format: .dateTime.month(.abbreviated).day())
-                                            .font(.subheadline.weight(.semibold))
-                                        ZStack {
-                                            Rectangle().fill(.quaternary).frame(height: 1)
-                                            Circle().frame(width: active ? 10 : 6, height: 10)
-                                        }
-                                        Text(version.date, style: .time).font(.caption).monospacedDigit()
-                                    }
-                                    .foregroundStyle(active ? Color.accentColor : .secondary)
-                                    .padding(.vertical, 8).frame(minWidth: 92)
-                                    .background(Color.accentColor.opacity(active ? 0.1 : 0), in: .rect(cornerRadius: 10))
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(active ? .isSelected : [])
-                                .id(version.id)
-                            }
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: query) { proxy.scrollTo(selected.id) }
-                }
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(selected.note.displayTitle).font(.title2.bold())
-                        PageImages(store: store, note: selected.note, readOnly: true)
-                        Text(selected.note.content).textSelection(.enabled)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(selected.id)
-                Divider()
-                HStack {
-                    Text(selected.date.formatted(date: .abbreviated, time: .standard))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Restore") {
-                        store.restore(selected)
-                        if store.imageError == nil { dismiss() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            } else {
-                ContentUnavailableView(query.isEmpty ? "No Earlier Versions" : "No Results",
-                                       systemImage: "clock.arrow.circlepath")
-            }
+            Rectangle().fill(.white).frame(width: 24, height: 2)
         }
-        .padding()
-        #if os(macOS)
-        .frame(width: 520, height: 540)
-        #endif
-        .onAppear { store.pruneHistory() }
+        .padding(.trailing, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+            let start = origin ?? position
+            origin = start
+            select(HistoryScrub.position(start: start, translation: drag.translation.height, count: count), false)
+        }.onEnded { drag in
+            let delta = abs(drag.translation.height) < 3 ? drag.location.y - 98 : drag.translation.height
+            select(HistoryScrub.position(start: origin ?? position, translation: delta, count: count), true)
+            origin = nil
+        })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Version History")
+        .accessibilityValue("\(index + 1) / \(count)")
+        .accessibilityAdjustableAction { direction in
+            select(CGFloat(index + (direction == .increment ? 1 : -1)), true)
+        }
     }
 }

@@ -422,8 +422,8 @@ private struct NotePage: View {
 
     @Environment(\.displayScale) private var scale
 
-    private var appearance: NoteAppearance { store.appearance(for: note.id) }
-    private var glassTint: NoteTint? { appearance.background == .plain ? note.tint : nil }
+    private var appearance: NoteAppearance { store.surface(for: note).appearance }
+    private var glassTint: NoteTint? { store.surface(for: note).tint }
     private var needsTextShadow: Bool { !reduceTransparency && appearance.background == .transparent }
 
     var body: some View {
@@ -448,7 +448,14 @@ private struct NotePage: View {
     private var surface: some View {
         let style = appearance.background
         return ZStack {
-            if style == .linedPaper {
+            if style == .frosted {
+                if !reduceTransparency {
+                    VisualEffectView(material: .underWindowBackground, blending: .behindWindow)
+                } else {
+                    Color.black
+                }
+                FrostedWash()
+            } else if style == .linedPaper {
                 LinedPaperFill(color: appearance.linedPaperColor ?? .white)
             } else if style.isPaper {
                 Theme.Colors.notePaperBackground
@@ -463,7 +470,7 @@ private struct NotePage: View {
             } else {
                 Color.primary.opacity(1.0 / 255)
             }
-            if glassTint == .black {
+            if glassTint == .black && style != .frosted {
                 BlackGlassWash(strength: appearance.glassStrength)
             } else if style == .plain {
                 Rectangle()
@@ -637,14 +644,7 @@ private struct HistoryBrowser: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var versions: [NoteVersion] {
-        var previous = store.notes.first { $0.id == page }
-        return store.history.filter { version in
-            guard version.note.id == page else { return false }
-            defer { previous = version.note }
-            guard previous?.sameContents(as: version.note) != true else { return false }
-            return query.isEmpty || version.note.title.localizedStandardContains(query)
-                || version.note.content.localizedStandardContains(query)
-        }
+        store.versions(for: page, matching: query)
     }
 
     var body: some View {
@@ -755,66 +755,6 @@ private struct HistoryBrowser: View {
         withAnimation(reduceMotion ? nil : .interactiveSpring(duration: snap ? 0.24 : 0.14, extraBounce: 0)) {
             selection = entries[index].id
             fraction = snap ? 0 : value - CGFloat(index)
-        }
-    }
-}
-
-// A single continuous distance drives both directions, including mid-drag reversals.
-private struct VersionDepth: ViewModifier, Animatable {
-    var distance: CGFloat
-    let reduced: Bool
-    nonisolated var animatableData: CGFloat {
-        get { distance }
-        set { distance = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        let behind = min(2, max(0, distance))
-        let front = min(1, max(0, -distance))
-        content
-            .scaleEffect(reduced ? 1 : 1 - 0.143 * behind + 0.046 * front)
-            .rotation3DEffect(.degrees(reduced ? 0 : -7 * front), axis: (1, 0, 0))
-            .offset(y: reduced ? 0 : -38 * behind + front * (76 + 24 * front))
-            .opacity(reduced ? (distance == 0 ? 1 : 0) :
-                max(0, min(1, 2 - behind) * (1 - behind * 0.12) * (1 - front * 1.48)))
-    }
-}
-
-private struct VersionRail: View {
-    let index: Int
-    let position: CGFloat
-    let count: Int
-    let select: (CGFloat, Bool) -> Void
-    @State private var origin: CGFloat?
-
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            ForEach(-7...7, id: \.self) { tick in
-                let offset = (CGFloat(tick) + position - CGFloat(index)) * HistoryScrub.spacing
-                Rectangle().fill(.white)
-                    .frame(width: 16, height: 2)
-                    .opacity(max(0, 0.65 - abs(offset) / 145))
-                    .offset(y: offset)
-            }
-            Rectangle().fill(.white).frame(width: 24, height: 2)
-        }
-        .padding(.trailing, 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-            let start = origin ?? position
-            origin = start
-            select(HistoryScrub.position(start: start, translation: drag.translation.height, count: count), false)
-        }.onEnded { drag in
-            let delta = abs(drag.translation.height) < 3 ? drag.location.y - 98 : drag.translation.height
-            select(HistoryScrub.position(start: origin ?? position, translation: delta, count: count), true)
-            origin = nil
-        })
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Version History")
-        .accessibilityValue("\(index + 1) / \(count)")
-        .accessibilityAdjustableAction { direction in
-            select(CGFloat(index + (direction == .increment ? 1 : -1)), true)
         }
     }
 }

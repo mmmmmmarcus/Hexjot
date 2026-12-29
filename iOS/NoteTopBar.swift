@@ -81,38 +81,3 @@ struct MobileNoteTools: View {
             .keyboardShortcut(",", modifiers: .command)
     }
 }
-
-// A landscape phone and an iPad in a narrow window can both be Duo-sized.
-enum NoteNavigationLayout {
-    static let usesRightSidebar: Bool = {
-        #if targetEnvironment(simulator)
-        let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
-        #else
-        var info = utsname()
-        uname(&info)
-        let model = withUnsafeBytes(of: &info.machine) {
-            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
-        }
-        #endif
-        return model == "iPhone19,4"
-    }()
-}
-
-struct NoteNavigationButton: View {
-    let symbol: String
-    let label: LocalizedStringKey
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 32, height: 32)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
-    }
-}

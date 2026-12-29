@@ -200,7 +200,23 @@ struct NoteAppearancePanel: View {
                     Button("Dots") { store.setBackgroundStyle(.dottedPaper) }
                     Button("Grid") { store.setBackgroundStyle(.gridPaper) }
                 }
+                preview(.frosted, "Dark Glass") {
+                    LinearGradient(colors: [.teal, .indigo, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay { FrostedWash() }
+                        .overlay {
+                            #if os(iOS)
+                            Image(systemName: "camera.fill").foregroundStyle(.white)
+                            #else
+                            Image(systemName: "macwindow").foregroundStyle(.white)
+                            #endif
+                        }
+                }
             }
+            #if os(iOS)
+            if style == .frosted, let page = store.selectedID {
+                CameraGlassControl(page: page).id(page)
+            }
+            #endif
             if style == .plain {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
@@ -273,7 +289,7 @@ struct NoteAppearancePanel: View {
                                         @ViewBuilder content: () -> Content) -> some View {
         Button { store.setBackgroundStyle(option) } label: {
             content()
-                .frame(width: 88, height: 64)
+                .frame(width: 63, height: 64)
                 .clipShape(Self.card)
                 .overlay {
                     if option == .plain {
@@ -384,6 +400,13 @@ struct LinedPaperFill: View {
 }
 
 /// A translucent black wash over the platform blur, with a softer lower edge.
+struct FrostedWash: View {
+    var body: some View {
+        LinearGradient(colors: [.black.opacity(0.68), .black.opacity(0.56), .black.opacity(0.64)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
 struct BlackGlassWash: View {
     let strength: Double
 
@@ -420,6 +443,7 @@ extension NoteTint {
         case .blue: .blue
         case .purple: .purple
         case .pink: .pink
+        case .frosted: .black
         case .graphite: .gray
         case .custom(let r, let g, let b):
             Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)

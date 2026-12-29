@@ -15,3 +15,18 @@ enum NoteSwitchMotion {
         return target >= source ? 1 : -1
     }
 }
+
+/// The extra page sits before note one. A short flick can leave it, never enter it.
+enum SettingsPull {
+    static func progress(distance: CGFloat, width: CGFloat, exiting: Bool) -> CGFloat {
+        let x = min(1, max(0, distance / max(1, width)))
+        return exiting ? x : x * (0.65 + 0.35 * x)
+    }
+
+    static func commits(distance: CGFloat, predicted: CGFloat, width: CGFloat, exiting: Bool) -> Bool {
+        let threshold = exiting ? min(112, width * 0.2) : min(280, width * 0.44)
+        let minimum = exiting ? 24 : min(160, width * 0.28)
+        return distance >= minimum && predicted >= distance * 0.6 &&
+            distance + min(max(0, predicted - distance), threshold * 0.25) >= threshold
+    }
+}

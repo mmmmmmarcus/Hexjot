@@ -314,6 +314,12 @@ struct NoteTests {
             let recovered = NoteStore(fileURL: timelineURL, defaults: defaults, now: { clock })
             check("edits survive restart in reverse order", ["draft 15", "draft 14", "two"],
                   recovered.history.map { $0.note.content })
+            check("history hides the open draft", ["draft 14", "two"],
+                  recovered.versions(for: target, matching: "").map { $0.note.content })
+            check("history search keeps matching previews", ["draft 14"],
+                  recovered.versions(for: target, matching: "DRAFT").map { $0.note.content })
+            check("history is scoped to the selected page", true,
+                  recovered.versions(for: recovered.notes[0].id, matching: "").isEmpty)
             clock.addTimeInterval(61 * 86400)
             timeline.pruneHistory()
             timeline.mergeHistory(recovered.history)
@@ -862,6 +868,13 @@ struct NoteTests {
         let reopenedTints = NoteStore(fileURL: tintFile, defaults: tintDefaults, now: { clock })
         check("tint persists", NoteTint.blue, reopenedTints.notes.first { $0.id == firstID }?.tint)
         check("reopening keeps the untinted order", firstID, reopenedTints.notes.first?.id)
+        reopenedTints.select(reopenedTints.notes[0])
+        reopenedTints.setBackgroundStyle(.frosted)
+        reopenedTints.setBackgroundStyle(.frosted)
+        check("dark glass keeps the underlying tint", NoteTint.frosted(.blue), reopenedTints.selectedNote?.tint)
+        check("dark glass renders with white ink", NoteTint.black, reopenedTints.surface(for: reopenedTints.notes[0]).tint)
+        reopenedTints.setBackgroundStyle(.plain)
+        check("leaving dark glass restores the tint", NoteTint.blue, reopenedTints.selectedNote?.tint)
         reopenedTints.setTint(nil, for: firstID)
         check("a tint can be cleared", nil, reopenedTints.notes.first { $0.id == firstID }?.tint)
 
@@ -967,6 +980,12 @@ struct NoteTests {
         customNote.tint = .custom(0, 35, 255)
         let customRecord = NoteCloudRecord.makeRecord(for: .note(customNote), systemFields: nil)
         check("custom tint round-trips through CloudKit", NoteSyncItem.note(customNote), NoteCloudRecord.item(from: customRecord))
+        var glassNote = cloudNote
+        glassNote.tint = .frosted(.orange)
+        let glassRecord = NoteCloudRecord.makeRecord(for: .note(glassNote), systemFields: nil)
+        check("dark glass round-trips with its original tint", NoteSyncItem.note(glassNote), NoteCloudRecord.item(from: glassRecord))
+        check("dark glass without a tint round-trips", NoteTint.frosted(nil), NoteTint(rawValue: NoteTint.frosted(nil).rawValue))
+        check("reject nested glass tints", nil, NoteTint(rawValue: "frosted:frosted:red"))
         let customData = try? JSONEncoder().encode(customNote)
         check("custom tint round-trips through archive", customNote.tint,
               customData.flatMap { try? JSONDecoder().decode(SpotterNote.self, from: $0) }?.tint)

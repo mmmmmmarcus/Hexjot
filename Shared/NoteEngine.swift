@@ -5,6 +5,14 @@ import Foundation
 enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
     case red, orange, yellow, green, mint, blue, purple, pink, graphite
     case custom(UInt8, UInt8, UInt8)
+    // Preserve the underlying color in the same encrypted value. Older clients
+    // display unknown tints as neutral. Camera permission is never synced.
+    indirect case frosted(NoteTint?)
+
+    var isFrosted: Bool {
+        if case .frosted = self { return true }
+        return false
+    }
 
     // Use the existing RGB representation so older clients can read this preset.
     static let black = Self.custom(0, 0, 0)
@@ -13,6 +21,14 @@ enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
     // Both the JSON archive and CloudKit store a single string. Keep the original
     // names (including legacy colors) and use six sRGB hex digits for custom tints.
     init?(rawValue: String) {
+        if rawValue.hasPrefix("frosted:") {
+            let base = String(rawValue.dropFirst("frosted:".count))
+            guard !base.hasPrefix("frosted:") else { return nil }
+            let original = NoteTint(rawValue: base)
+            guard base.isEmpty || original != nil else { return nil }
+            self = .frosted(original)
+            return
+        }
         switch rawValue {
         case "red": self = .red
         case "orange": self = .orange
@@ -33,6 +49,7 @@ enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
 
     var rawValue: String {
         switch self {
+        case .frosted(let original): "frosted:" + (original?.rawValue ?? "")
         case .red: "red"
         case .orange: "orange"
         case .yellow: "yellow"
@@ -51,7 +68,7 @@ enum NoteTint: RawRepresentable, Hashable, Codable, Sendable {
 
 /// Preserve the existing plain and linedPaper preference values.
 enum NoteBackgroundStyle: String, Codable, CaseIterable, Sendable {
-    case plain, transparent, blankPaper, linedPaper, dottedPaper, gridPaper
+    case plain, frosted, transparent, blankPaper, linedPaper, dottedPaper, gridPaper
 
     static let papers: [Self] = [.blankPaper, .linedPaper, .dottedPaper, .gridPaper]
     var isPaper: Bool { Self.papers.contains(self) }

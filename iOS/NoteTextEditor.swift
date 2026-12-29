@@ -8,6 +8,7 @@ struct NoteTextEditor: UIViewRepresentable {
     let tint: NoteTint?
     var background: NoteBackgroundStyle = .plain
     var active = true
+    var readOnly = false
     var focusRequest = 0
     var positions: NotePositions?
     var findRequest = 0
@@ -82,6 +83,14 @@ struct NoteTextEditor: UIViewRepresentable {
         func attach(_ textView: NoteTextView) {
             self.textView = textView
             textView.delegate = self
+            if parent.readOnly {
+                textView.isEditable = false
+                textView.isSelectable = false
+                applyTint()
+                applyBackground()
+                restyle()
+                return
+            }
             textView.isFindInteractionEnabled = true
             textView.pageHandler = { [weak self] index in self?.parent.onPage(index) }
             textView.pasteImage = { [weak self] data in self?.parent.onPasteImage(data) }
@@ -304,7 +313,7 @@ struct NoteTextEditor: UIViewRepresentable {
         private func applyBackground() {
             let ink: NotePaperInk? =
                 switch parent.background {
-                case .plain, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
+                case .plain, .frosted, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
                 case .linedPaper:
                     if let tint = parent.tint {
                         NotePaperInk(
@@ -342,8 +351,7 @@ final class NoteTextView: UITextView {
 
     private static let baseInset = UIEdgeInsets(
         top: NotesTheme.Spacing.xl, left: NotesTheme.Spacing.xxl, bottom: NotesTheme.Spacing.xxl,
-        // Keep long lines and selection handles clear of the Duo sidebar.
-        right: NoteNavigationLayout.usesRightSidebar ? 56 : NotesTheme.Spacing.xxl)
+        right: NotesTheme.Spacing.xxl)
 
     init() {
         // TextKit 1, built by hand so the layout manager is ours: decorations are drawn behind the text, never inserted into it.

@@ -198,6 +198,14 @@ struct NoteIOSTests {
         check("an edited Note moved to the front is measured where it now sits", 1, slide(b, c, [a, b, c], [b, a, c]))
         check("an unknown Note falls back to the right", 1, slide(a, fresh, [a], [a]))
 
+        check("Settings resists a half pull", CGFloat(0.4125),
+              SettingsPull.progress(distance: 200, width: 400, exiting: false))
+        check("a small flick cannot open Settings", false,
+              SettingsPull.commits(distance: 90, predicted: 450, width: 400, exiting: false))
+        check("a deliberate pull opens Settings", true,
+              SettingsPull.commits(distance: 190, predicted: 200, width: 400, exiting: false))
+        check("the shorter gesture can return to notes", true,
+              SettingsPull.commits(distance: 90, predicted: 120, width: 400, exiting: true))
         print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
         exit(failures == 0 ? 0 : 1)
     }

@@ -162,3 +162,15 @@ enum CodeInk {
         }
     }
 }
+
+enum HistoryScrub {
+    static let spacing: CGFloat = 14
+
+    static func position(start: CGFloat, translation: CGFloat, count: Int) -> CGFloat {
+        max(0, min(CGFloat(count - 1), start + translation / spacing))
+    }
+
+    static func index(start: Int, translation: CGFloat, count: Int) -> Int {
+        Int(position(start: CGFloat(start), translation: translation, count: count).rounded())
+    }
+}

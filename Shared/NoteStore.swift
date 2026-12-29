@@ -227,13 +227,17 @@ final class NoteStore: ObservableObject {
         return appearances[id.uuidString] ?? initialAppearance
     }
     func surface(for note: SpotterNote) -> (appearance: NoteAppearance, tint: NoteTint?) {
-        let style = appearance(for: note.id)
+        var style = appearance(for: note.id)
+        if note.tint?.isFrosted == true {
+            style.background = .frosted
+            return (style, .black)
+        }
         return (style, style.background == .plain ? note.tint : nil)
     }
 
     var windowTransparency: Double { NoteAppearance.clamped(appearance.transparency) }
     var tintStrength: Double { appearance.glassStrength }
-    var backgroundStyle: NoteBackgroundStyle { appearance.background }
+    var backgroundStyle: NoteBackgroundStyle { selectedNote?.tint?.isFrosted == true ? .frosted : appearance.background }
     var linedPaperColor: LinedPaperColor { appearance.linedPaperColor ?? .white }
     var preferredPaper: NoteBackgroundStyle { appearance.paper.isPaper ? appearance.paper : .linedPaper }
     @Published private(set) var selectedID: UUID? {
@@ -382,6 +386,12 @@ final class NoteStore: ObservableObject {
     }
 
     func setBackgroundStyle(_ style: NoteBackgroundStyle) {
+        guard let note = selectedNote else { return }
+        if style == .frosted {
+            if note.tint?.isFrosted != true { setTint(.frosted(note.tint), for: note.id) }
+            return
+        }
+        if case .frosted(let original) = note.tint { setTint(original, for: note.id) }
         updateAppearance {
             $0.background = style
             if style.isPaper { $0.paper = style }
@@ -636,5 +646,18 @@ final class NoteStore: ObservableObject {
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("Notes", isDirectory: true)
             .appendingPathComponent("notes.json")
+    }
+}
+
+extension NoteStore {
+    func versions(for page: UUID, matching query: String) -> [NoteVersion] {
+        var previous = notes.first { $0.id == page }
+        return history.filter { version in
+            guard version.note.id == page else { return false }
+            defer { previous = version.note }
+            guard previous?.sameContents(as: version.note) != true else { return false }
+            return query.isEmpty || version.note.title.localizedStandardContains(query)
+                || version.note.content.localizedStandardContains(query)
+        }
     }
 }

@@ -22,14 +22,6 @@ struct NotesRootView: View {
     @State private var pendingHistory = false
     @State private var optionsHeight: CGFloat = 450
 
-    private var selection: Binding<UUID?> {
-        Binding(get: { store.selectedID }, set: { id in
-            if let note = store.notes.first(where: { $0.id == id }) {
-                store.select(note)
-            }
-        })
-    }
-
     private func open(_ action: MobileNoteTools.Action) {
         switch action {
         case .photo: pickingPhoto = true
@@ -52,137 +44,159 @@ struct NotesRootView: View {
     @State private var pull: CGFloat = 0
     @Environment(\.layoutDirection) private var direction
 
+    private var index: Int {
+        store.notes.firstIndex { $0.id == store.selectedID } ?? 0
+    }
+
+    private func turn(_ step: Int) {
+        if isShowingSettings {
+            if step > 0 { isShowingSettings = false }
+        } else if index == 0 && step < 0 {
+            isShowingSettings = true
+        } else if store.notes.indices.contains(index + step) {
+            store.select(store.notes[index + step])
+        }
+    }
+
     private var pages: some View {
         GeometryReader { bounds in
-            let width = bounds.size.width
-            // Move beyond the entire window, including the Duo status rail.
-            let span = width + bounds.safeAreaInsets.leading + bounds.safeAreaInsets.trailing
-            let travel = direction == .leftToRight ? span : -span
-            let progress = isShowingSettings ? 1 - pull : pull
+            let width = bounds.size.width + bounds.safeAreaInsets.leading + bounds.safeAreaInsets.trailing
+            let sign: CGFloat = direction == .leftToRight ? 1 : -1
+            let current = isShowingSettings ? -1 : index
+            let position = CGFloat(current) - pull
+            // A system side rail stays in place while screens pass underneath.
+            // Give its trailing item to just the screen covering its midpoint.
+            let rail = bounds.safeAreaInsets.trailing
+            let owner = NoteSwitchMotion.railOwner(position: position, width: width, rail: rail)
             ZStack {
-                MobileSettingsView(sync: sync) { isShowingSettings = false }
-                    .environment(\.colorScheme, systemScheme)
-                    .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                    .offset(x: reduceMotion ? 0 : (progress - 1) * travel)
-                    .opacity(reduceMotion ? progress : 1)
+                settingsPage(showButton: owner == nil || owner == -1)
+                    .offset(x: reduceMotion ? 0 : (-1 - position) * width * sign)
+                    .opacity(reduceMotion ? max(0, -position) : 1)
                     .allowsHitTesting(isShowingSettings)
                     .accessibilityHidden(!isShowingSettings)
-                notes
-                    .offset(x: reduceMotion ? 0 : progress * travel)
-                    .opacity(reduceMotion ? 1 - progress : 1)
-                    .allowsHitTesting(!isShowingSettings)
-                    .accessibilityHidden(isShowingSettings)
+                ForEach(Array(store.notes.enumerated()), id: \.element.id) { i, note in
+                    let delta = CGFloat(i) - position
+                    page(note, contentWidth: bounds.size.width, showButton: owner == nil || owner == i)
+                        .offset(x: reduceMotion ? 0 : delta * width * sign)
+                        .opacity(reduceMotion ? max(0, 1 - abs(delta)) : 1)
+                        .allowsHitTesting(i == current)
+                        .accessibilityHidden(i != current)
+                }
             }
+            .frame(width: width)
+            .ignoresSafeArea(.container, edges: .horizontal)
             .contentShape(Rectangle())
-            .animation(reduceMotion ? .linear(duration: 0.12) : .spring(duration: 0.4, bounce: 0.04), value: isShowingSettings)
-            .animation(pull == 0 && !reduceMotion ? .snappy(duration: 0.28) : nil, value: pull)
-            .gesture(SettingsPan(width: width, sign: travel.sign == .minus ? -1 : 1,
-                                 enabled: isShowingSettings || store.selectedID == store.notes.first?.id,
-                                 exiting: $isShowingSettings, progress: $pull))
-        }
-    }
-
-    private var notes: some View {
-        TabView(selection: selection) {
-            ForEach(store.notes) { note in
-                MobileNotePage(store: store, note: note,
-                               active: !isShowingSettings && store.selectedID == note.id)
-                    .environment(\.colorScheme, systemScheme)
-                    .tag(Optional(note.id))
-            }
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .animation(reduceMotion ? nil : .snappy, value: selection.wrappedValue)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if !isShowingSettings {
-                SyncBanner(sync: sync, showSync: { open(.settings) })
-            }
-        }
-        // The page controller clips individual backgrounds at its safe-area bounds.
-        .background {
-            if let note = store.selectedNote {
-                NoteSurface(surface: store.surface(for: note), livePage: isShowingSettings || showingHistory || isSearching ? nil : note.id)
-                    .ignoresSafeArea()
+            .animation(reduceMotion ? .linear(duration: 0.14) : .snappy(duration: 0.32), value: current)
+            .animation(pull == 0 ? .snappy(duration: 0.28) : nil, value: pull)
+            .gesture(PagePan(width: width, sign: sign, current: current, last: store.notes.count - 1,
+                             progress: $pull, turn: turn))
+            .accessibilityScrollAction { edge in
+                if edge == .leading { turn(-1) }
+                if edge == .trailing { turn(1) }
             }
         }
     }
 
-    var body: some View {
+    private func settingsPage(showButton: Bool) -> some View {
         NavigationStack {
-            pages
+            MobileSettingsView(sync: sync) { isShowingSettings = false }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        if isShowingSettings {
-                            Image(systemName: "gearshape").accessibilityLabel("Settings")
-                        } else {
-                            NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID, select: store.select)
-                        }
+                        Image(systemName: "gearshape").accessibilityLabel("Settings")
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if isShowingSettings {
+                    if showButton {
+                        ToolbarItem(placement: .topBarTrailing) {
                             Button("Show Notes", systemImage: "chevron.right") { isShowingSettings = false }
-                        } else {
-                            optionsButton
                         }
                     }
                 }
         }
-        .transformEnvironment(\.colorScheme) { scheme in
-            if !isShowingSettings, let note = store.selectedNote, store.surface(for: note).tint == .black {
-                scheme = .dark
+    }
+
+    // The pager moves a whole screen. Its toolbar and material belong to the
+    // visible page even before the selection binding commits a swipe.
+    private func page(_ note: SpotterNote, contentWidth: CGFloat, showButton: Bool) -> some View {
+        let active = !isShowingSettings && store.selectedID == note.id
+        let surface = store.surface(for: note)
+        return NavigationStack {
+            MobileNotePage(store: store, note: note, active: active)
+                // The Duo status rail changes the available width while moving.
+                // Keep the original line breaks until the next window resize.
+                .frame(width: contentWidth)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    SyncBanner(sync: sync, showSync: { open(.settings) })
+                }
+                .background {
+                    NoteSurface(surface: surface, livePage: active && !showingHistory && !isSearching ? note.id : nil)
+                        .ignoresSafeArea()
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        NoteMarkerStrip(notes: store.notes, selectedID: note.id, select: store.select)
+                    }
+                    if showButton {
+                        ToolbarItem(placement: .topBarTrailing) { optionsButton }
+                    }
+                }
+        }
+        .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
+    }
+
+    var body: some View {
+        pages
+            .background {
+                Button("Settings") { open(.settings) }
+                    .keyboardShortcut(",", modifiers: .command)
+                    .hidden()
             }
-        }
-        .background {
-            Button("Settings") { open(.settings) }
-                .keyboardShortcut(",", modifiers: .command)
-                .hidden()
-        }
-        .pageExtras(store: store, pickingImage: $pickingImage)
-        .fullScreenCover(isPresented: $showingHistory) {
-            if let page = store.selectedID {
-                MobileHistory(store: store, page: page)
-                    .presentationBackground(.ultraThinMaterial)
-            }
-        }
-        .photosPicker(isPresented: $pickingPhoto, selection: $photos, matching: .images)
-        .onChange(of: photos) { _, items in
-            guard !items.isEmpty, let id = store.selectedID else { return }
-            let generation = store.attachmentGeneration[id]
-            photos = []
-            Task {
-                for item in items {
-                    do {
-                        guard let data = try await item.loadTransferable(type: Data.self) else {
-                            throw NoteImages.Failure.invalid
-                        }
-                        guard generation == store.attachmentGeneration[id] else { return }
-                        store.attach(to: id) { try $0.save(data) }
-                    } catch { store.imageError = error.localizedDescription }
+            .pageExtras(store: store, pickingImage: $pickingImage)
+            .fullScreenCover(isPresented: $showingHistory) {
+                if let page = store.selectedID {
+                    MobileHistory(store: store, page: page)
+                        .presentationBackground(.ultraThinMaterial)
                 }
             }
-        }
-        .clearNoteAlert($noteToClear, store: store)
-        .sheet(isPresented: $showingAppearance, onDismiss: {
-            noteToClear = pendingClear
-            pendingClear = nil
-            if pendingHistory { showingHistory = true }
-            pendingHistory = false
-        }) {
-            ScrollView {
-                NoteOptionsPanel(store: store, clear: { pendingClear = $0 },
-                                 history: { pendingHistory = true })
-                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
-                    optionsHeight = $0
+            .photosPicker(isPresented: $pickingPhoto, selection: $photos, matching: .images)
+            .onChange(of: photos) { _, items in
+                guard !items.isEmpty, let id = store.selectedID else { return }
+                let generation = store.attachmentGeneration[id]
+                photos = []
+                Task {
+                    for item in items {
+                        do {
+                            guard let data = try await item.loadTransferable(type: Data.self) else {
+                                throw NoteImages.Failure.invalid
+                            }
+                            guard generation == store.attachmentGeneration[id] else { return }
+                            store.attach(to: id) { try $0.save(data) }
+                        } catch { store.imageError = error.localizedDescription }
+                    }
                 }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .presentationSizing(.form)
-            .presentationCompactAdaptation(.sheet)
-            .presentationDetents([.height(optionsHeight), .large])
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $isSearching) { NoteSearchView(store: store) }
+            .clearNoteAlert($noteToClear, store: store)
+            .sheet(isPresented: $showingAppearance, onDismiss: {
+                noteToClear = pendingClear
+                pendingClear = nil
+                if pendingHistory { showingHistory = true }
+                pendingHistory = false
+            }) {
+                ScrollView {
+                    NoteOptionsPanel(store: store, clear: { pendingClear = $0 },
+                                     history: { pendingHistory = true })
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: {
+                        optionsHeight = $0
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .presentationSizing(.form)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents([.height(optionsHeight), .large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $isSearching) { NoteSearchView(store: store) }
     }
 }
 
@@ -217,14 +231,6 @@ private struct MobileNotePage: View {
                 onTitle: { titleFocused = true })
         }
         .onChange(of: active) { if !active { titleFocused = false } }
-        .background {
-            // The selected glass sheet already extends behind the navigation bar
-            // and safe areas. A second glass rectangle adds a rim at the page bounds.
-            if !active || (style != .plain && style != .frosted) {
-                NoteSurface(surface: surface)
-            }
-        }
-        .transformEnvironment(\.colorScheme) { if tint == .black { $0 = .dark } }
     }
 }
 
@@ -475,16 +481,40 @@ private final class GlassSession: @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "Hexjot.GlassPreview", qos: .userInitiated)
 
-    func start(_ camera: AVCaptureDevice, onStarted: @escaping @MainActor @Sendable () -> Void) {
+    func start(_ camera: AVCaptureDevice, displayFPS: Int, onStarted: @escaping @MainActor @Sendable () -> Void) {
         queue.async { [self] in
             guard let input = try? AVCaptureDeviceInput(device: camera), session.canAddInput(input) else { return }
             session.beginConfiguration()
             if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
             session.addInput(input)
+            configurePreview(camera, displayFPS: displayFPS)
             session.commitConfiguration()
             session.startRunning()
             DispatchQueue.main.async(execute: onStarted)
         }
+    }
+
+    private func configurePreview(_ camera: AVCaptureDevice, displayFPS: Int) {
+        let candidates = camera.formats.flatMap { format in
+            format.videoSupportedFrameRateRanges.map { (format, $0) }
+        }
+        let modes = candidates.map { format, range in
+            let size = format.formatDescription.dimensions
+            return CameraPreviewMode(pixels: Int(size.width) * Int(size.height),
+                                     minimumFPS: range.minFrameRate, maximumFPS: range.maxFrameRate)
+        }
+        // Keep the session preset if no compatible format can be locked.
+        guard let choice = CameraPreviewMode.best(in: modes, displayFPS: displayFPS),
+              (try? camera.lockForConfiguration()) != nil else { return }
+        defer { camera.unlockForConfiguration() }
+        let (format, range) = candidates[choice.index]
+        camera.activeFormat = format
+        if camera.isAutoVideoFrameRateEnabled { camera.isAutoVideoFrameRateEnabled = false }
+        // Preserve exact hardware durations for fractional rates such as 59.94.
+        let duration = choice.fps == range.maxFrameRate
+            ? range.minFrameDuration : CMTime(value: 1, timescale: CMTimeScale(choice.fps))
+        camera.activeVideoMinFrameDuration = duration
+        camera.activeVideoMaxFrameDuration = duration
     }
 
     func stop() {
@@ -498,6 +528,16 @@ private struct CameraPreview: UIViewRepresentable {
         let preview = AVCaptureVideoPreviewLayer()
         var rotation: AVCaptureDevice.RotationCoordinator?
         var observation: NSKeyValueObservation?
+        var pendingCamera: AVCaptureDevice?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window, let camera = pendingCamera else { return }
+            pendingCamera = nil
+            capture.start(camera, displayFPS: window.windowScene?.screen.maximumFramesPerSecond ?? 60) { [weak self] in
+                self?.orient()
+            }
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -526,10 +566,60 @@ private struct CameraPreview: UIViewRepresentable {
         view.observation = view.rotation?.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak view] _, _ in
             Task { @MainActor in view?.orient() }
         }
-        view.capture.start(camera) { [weak view] in view?.orient() }
+        view.pendingCamera = camera
         return view
     }
 
     func updateUIView(_ view: Surface, context: Context) { view.orient() }
     static func dismantleUIView(_ view: Surface, coordinator: ()) { view.capture.stop() }
+}
+
+// Keep the recognizer stationary while both full-screen navigation stacks move.
+private struct PagePan: UIGestureRecognizerRepresentable {
+    let width: CGFloat
+    let sign: CGFloat
+    let current: Int
+    let last: Int
+    @Binding var progress: CGFloat
+    let turn: (Int) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let x = pan.translation(in: nil).x * sign
+        let step = x > 0 ? -1 : 1
+        let target = current + step
+        let distance = abs(x)
+        let settings = current == -1 || target == -1
+        let valid = target >= -1 && target <= last
+        switch pan.state {
+        case .began, .changed:
+            let amount = SettingsPull.progress(distance: distance, width: width, exiting: target != -1)
+            progress = valid ? -CGFloat(step) * amount : 0
+        case .ended:
+            let predicted = distance - CGFloat(step) * pan.velocity(in: nil).x * sign * 0.15
+            let commit = settings
+                ? SettingsPull.commits(distance: distance, predicted: predicted, width: width, exiting: current == -1)
+                : distance > 12 && predicted > width * 0.3
+            if valid && commit { turn(step) }
+            progress = 0
+        default:
+            progress = 0
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: nil)
+            return abs(velocity.x) > abs(velocity.y) * 1.35
+        }
+    }
 }

@@ -198,6 +198,15 @@ struct NoteIOSTests {
         check("an edited Note moved to the front is measured where it now sits", 1, slide(b, c, [a, b, c], [b, a, c]))
         check("an unknown Note falls back to the right", 1, slide(a, fresh, [a], [a]))
 
+        check("ordinary screens keep per-page toolbar items", nil,
+              NoteSwitchMotion.railOwner(position: 0.5, width: 390, rail: 0))
+        check("first note still covers the rail during a tiny drag", 0,
+              NoteSwitchMotion.railOwner(position: 0.05, width: 466, rail: 84))
+        check("the incoming note owns the rail before release", 1,
+              NoteSwitchMotion.railOwner(position: 0.4, width: 466, rail: 84))
+        check("settings owns the rail after opening", -1,
+              NoteSwitchMotion.railOwner(position: -1, width: 466, rail: 84))
+
         check("Settings resists a half pull", CGFloat(0.4125),
               SettingsPull.progress(distance: 200, width: 400, exiting: false))
         check("a small flick cannot open Settings", false,
@@ -206,6 +215,21 @@ struct NoteIOSTests {
               SettingsPull.commits(distance: 190, predicted: 200, width: 400, exiting: false))
         check("the shorter gesture can return to notes", true,
               SettingsPull.commits(distance: 90, predicted: 120, width: 400, exiting: true))
+        let modes = [
+            CameraPreviewMode(pixels: 320 * 240, minimumFPS: 1, maximumFPS: 30),
+            CameraPreviewMode(pixels: 1920 * 1080, minimumFPS: 1, maximumFPS: 240),
+            CameraPreviewMode(pixels: 1280 * 720, minimumFPS: 1, maximumFPS: 120),
+            CameraPreviewMode(pixels: 640 * 480, minimumFPS: 1, maximumFPS: 60)
+        ]
+        check("prioritize smoothness then resolution", 2, CameraPreviewMode.best(in: modes, displayFPS: 120)?.index)
+        check("avoid excess resolution on 60 Hz", 3, CameraPreviewMode.best(in: modes, displayFPS: 60)?.index)
+        check("cap preview at 120 fps", 120.0, CameraPreviewMode.best(in: modes, displayFPS: 240)?.fps)
+        check("respect fractional hardware limits", 59.94, CameraPreviewMode.best(in: [
+            .init(pixels: 100, minimumFPS: 1, maximumFPS: 59.94)
+        ], displayFPS: 60)?.fps)
+        check("leave preset alone when no mode fits", nil, CameraPreviewMode.best(in: [
+            .init(pixels: 100, minimumFPS: 120, maximumFPS: 120)
+        ], displayFPS: 60)?.index)
         print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
         exit(failures == 0 ? 0 : 1)
     }

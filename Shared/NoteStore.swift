@@ -495,6 +495,15 @@ final class NoteStore: ObservableObject {
         scheduleSave(immediately: true)
     }
 
+    /// Preview the contents Revert would restore, using the page’s current appearance.
+    func previewNote(for entry: NoteVersion) -> SpotterNote {
+        guard let page = notes.first(where: { $0.id == entry.note.id }) else { return entry.note }
+        var preview = entry.note
+        preview.tint = page.tint
+        preview.emoji = page.emoji
+        return preview
+    }
+
     func restore(_ entry: NoteVersion) {
         let id = entry.note.id
         guard entry.date > historyCutoff, history.contains(entry), let current = notes.first(where: { $0.id == id }) else { return }

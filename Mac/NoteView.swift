@@ -658,7 +658,7 @@ private struct HistoryBrowser: View {
                 ForEach(Array(entries[visible].enumerated()), id: \.element.id) { offset, version in
                     let i = visible.lowerBound + offset
                     let shape = RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
-                    NotePage(store: store, note: version.note, active: false, moving: false,
+                    NotePage(store: store, note: store.previewNote(for: version), active: false, moving: false,
                              stretch: 0, navigate: { _ in }, preview: true)
                         .background(.background)
                         .clipShape(shape)

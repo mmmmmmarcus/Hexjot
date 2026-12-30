@@ -877,6 +877,17 @@ struct NoteTests {
         check("leaving dark glass restores the tint", NoteTint.blue, reopenedTints.selectedNote?.tint)
         reopenedTints.setTint(nil, for: firstID)
         check("a tint can be cleared", nil, reopenedTints.notes.first { $0.id == firstID }?.tint)
+        var oldDraft = reopenedTints.notes[0]
+        oldDraft.tint = .red
+        oldDraft.content = "Earlier text"
+        let oldVersion = NoteVersion(id: UUID(), note: oldDraft, date: clock)
+        let preview = reopenedTints.previewNote(for: oldVersion)
+        check("Time Machine keeps a neutral page neutral", nil, preview.tint)
+        check("Time Machine shows the historical contents", true, preview.sameContents(as: oldDraft))
+        check("Time Machine preserves the original snapshot", NoteTint.red, oldVersion.note.tint)
+        reopenedTints.setTint(.blue, for: firstID)
+        check("Time Machine follows the current page tint", NoteTint.blue, reopenedTints.previewNote(for: oldVersion).tint)
+        reopenedTints.setTint(nil, for: firstID)
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601

@@ -12,7 +12,9 @@ struct NotesRootView: View {
     @State private var showingAppearance = false
     @State private var isShowingSettings = false
     @State private var isSearching = false
-    @State private var showingHistory = false
+    @State private var historyPage: UUID?
+    @State private var expanded = false
+    private var showingHistory: Bool { historyPage != nil }
     @State private var pickingImage = false
     @State private var pickingPhoto = false
     @State private var photos: [PhotosPickerItem] = []
@@ -49,6 +51,7 @@ struct NotesRootView: View {
     }
 
     private func turn(_ step: Int) {
+        guard !showingHistory else { return }
         if isShowingSettings {
             if step > 0 { isShowingSettings = false }
         } else if index == 0 && step < 0 {
@@ -117,7 +120,7 @@ struct NotesRootView: View {
     // The pager moves a whole screen. Its toolbar and material belong to the
     // visible page even before the selection binding commits a swipe.
     private func page(_ note: SpotterNote, contentWidth: CGFloat, showButton: Bool) -> some View {
-        let active = !isShowingSettings && store.selectedID == note.id
+        let active = !showingHistory && !isShowingSettings && store.selectedID == note.id
         let surface = store.surface(for: note)
         return NavigationStack {
             MobileNotePage(store: store, note: note, active: active)
@@ -145,6 +148,16 @@ struct NotesRootView: View {
         .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
     }
 
+    private func closeHistory() {
+        guard expanded else { return }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.36, bounce: 0.04),
+                      completionCriteria: .logicallyComplete) {
+            expanded = false
+        } completion: {
+            historyPage = nil
+        }
+    }
+
     var body: some View {
         pages
             .background {
@@ -152,13 +165,24 @@ struct NotesRootView: View {
                     .keyboardShortcut(",", modifiers: .command)
                     .hidden()
             }
-            .pageExtras(store: store, pickingImage: $pickingImage)
-            .fullScreenCover(isPresented: $showingHistory) {
-                if let page = store.selectedID {
-                    MobileHistory(store: store, page: page)
-                        .presentationBackground(.ultraThinMaterial)
+            // Keep the live pager mounted but inert until the reverse spring finishes.
+            .disabled(showingHistory)
+            .allowsHitTesting(!showingHistory)
+            .accessibilityHidden(showingHistory)
+            .scaleEffect(expanded ? 0.86 : 1)
+            .opacity(expanded ? 0 : 1)
+            .overlay {
+                if let historyPage {
+                    MobileHistory(store: store, page: historyPage, expanded: expanded, dismiss: closeHistory)
+                        .allowsHitTesting(expanded)
+                        .onAppear {
+                            withAnimation(reduceMotion ? nil : .spring(duration: 0.44, bounce: 0.08)) {
+                                expanded = true
+                            }
+                        }
                 }
             }
+            .pageExtras(store: store, pickingImage: $pickingImage)
             .photosPicker(isPresented: $pickingPhoto, selection: $photos, matching: .images)
             .onChange(of: photos) { _, items in
                 guard !items.isEmpty, let id = store.selectedID else { return }
@@ -180,7 +204,11 @@ struct NotesRootView: View {
             .sheet(isPresented: $showingAppearance, onDismiss: {
                 noteToClear = pendingClear
                 pendingClear = nil
-                if pendingHistory { showingHistory = true }
+                if pendingHistory, let id = store.selectedID {
+                    store.checkpoint(id)
+                    store.pruneHistory()
+                    historyPage = id
+                }
                 pendingHistory = false
             }) {
                 ScrollView {
@@ -283,7 +311,8 @@ private struct NoteSurface: View {
 private struct MobileHistory: View {
     @ObservedObject var store: NoteStore
     let page: UUID
-    @Environment(\.dismiss) private var dismiss
+    let expanded: Bool
+    let dismiss: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @State private var selection: UUID?
@@ -297,35 +326,47 @@ private struct MobileHistory: View {
         let entries = restoring ?? store.versions(for: page, matching: query)
         let index = entries.firstIndex { $0.id == selection } ?? 0
         let current = entries.isEmpty ? nil : entries[index]
-        NavigationStack {
-            ZStack {
-                Color.black.opacity(0.56).ignoresSafeArea()
-                if let current {
-                    VStack(spacing: 12) {
-                        stack(entries, index: index)
-                            .padding(.top, 28)
-                        Button("Revert") {
-                            restoring = entries
-                            store.restore(current)
-                            if store.imageError == nil { dismiss() } else { restoring = nil }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.glass)
-                        .controlSize(.large)
-                        .padding(.bottom, 12)
-                    }
-                } else {
-                    ContentUnavailableView(query.isEmpty ? "No Earlier Versions" : "No Results",
-                                           systemImage: "clock.arrow.circlepath")
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.52))
+                .ignoresSafeArea()
+                .opacity(expanded ? 1 : 0)
+            if let current {
+                stack(entries, index: index)
+                    .padding(.top, expanded ? 80 : 0)
+                    .padding(.bottom, expanded ? 70 : 0)
+                    .opacity(expanded ? 1 : 0)
+                Button("Revert") {
+                    restoring = entries
+                    store.restore(current)
+                    if store.imageError == nil { dismiss() } else { restoring = nil }
                 }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .padding(.bottom, 12)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .offset(y: expanded ? 0 : 16)
+                .opacity(expanded ? 1 : 0)
+            } else {
+                ContentUnavailableView(query.isEmpty ? "No Earlier Versions" : "No Results",
+                                       systemImage: "clock.arrow.circlepath")
+                    .opacity(expanded ? 1 : 0)
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+
+            HStack(spacing: 10) {
+                Button(action: dismiss) {
+                    Text("Cancel").font(.subheadline.weight(.semibold)).fixedSize()
+                        .opacity(expanded ? 1 : 0)
+                        .frame(width: expanded ? 80 : 44, height: 44)
+                        .clipShape(Capsule()).contentShape(Capsule())
                 }
-                ToolbarItem(placement: .principal) {
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .keyboardShortcut(.cancelAction)
+                .offset(x: expanded ? 0 : 12, y: expanded ? 0 : 42)
+                .opacity(expanded ? 1 : 0)
+                Group {
                     if searching {
                         TextField("Search versions", text: $query)
                             .textFieldStyle(.roundedBorder)
@@ -344,20 +385,27 @@ private struct MobileHistory: View {
                         .contentTransition(.numericText(value: -Double(index)))
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, searching ? 0 : 36)
+                .opacity(expanded ? 1 : 0)
+                Group {
                     Button(searching ? "Done" : "Search versions", systemImage: searching ? "xmark" : "magnifyingglass") {
                         searching.toggle()
                         if !searching { query = "" }
                     }
                     .keyboardShortcut("f", modifiers: .command)
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .opacity(expanded ? 1 : 0)
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
         .environment(\.colorScheme, .dark)
-        .onAppear {
-            store.pruneHistory()
-            selection = current?.id
-        }
+        .onAppear { selection = current?.id }
         .onChange(of: query) { fraction = 0; selection = entries.first?.id }
         .alert("Image Unavailable", isPresented: Binding(
             get: { store.imageError != nil }, set: { if !$0 { store.imageError = nil } }
@@ -370,7 +418,7 @@ private struct MobileHistory: View {
         return ZStack {
             ForEach(Array(entries[visible].enumerated()), id: \.element.id) { offset, version in
                 let i = visible.lowerBound + offset
-                preview(version.note)
+                preview(store.previewNote(for: version))
                     .environment(\.colorScheme, scheme)
                     .clipShape(.rect(cornerRadius: 20))
                     .shadow(color: .black.opacity(0.21), radius: 16, y: 4)
@@ -382,9 +430,9 @@ private struct MobileHistory: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: 660, maxHeight: 860)
-        .padding(.leading, 16)
-        .padding(.trailing, entries.count > 1 ? 48 : 16)
+        .frame(maxWidth: expanded ? 660 : .infinity, maxHeight: expanded ? 860 : .infinity)
+        .padding(.leading, expanded ? 16 : 0)
+        .padding(.trailing, expanded ? (entries.count > 1 ? 48 : 16) : 0)
         .overlay(alignment: .trailing) {
             if entries.count > 1 {
                 VersionRail(index: index, position: position, count: entries.count) { target, snap in
@@ -397,6 +445,7 @@ private struct MobileHistory: View {
                 }
                 .frame(width: 44, height: 196)
                 .padding(.trailing, 4)
+                .offset(x: expanded ? 0 : 12)
                 .sensoryFeedback(.selection, trigger: index)
             }
         }

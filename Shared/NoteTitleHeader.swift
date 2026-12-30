@@ -32,7 +32,7 @@ extension View {
             Button("Cancel", role: .cancel) {}
             Button("Clear Note", role: .destructive) { store.clear(page.id) }
         } message: { page in
-            Text("The title, text and images of “\(page.label)” will be cleared on all synced devices. The emoji and color will stay. A copy will remain in version history for 60 days.")
+            Text("The title, text and images of “\(page.label)” will be cleared on all synced devices. The emoji and color will stay. A copy will remain in Time Machine for 60 days.")
         }
     }
 }

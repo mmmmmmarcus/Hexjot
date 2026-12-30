@@ -179,7 +179,7 @@ struct VersionRail: View {
             origin = nil
         })
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Version History")
+        .accessibilityLabel("Time Machine")
         .accessibilityValue("\(index + 1) / \(count)")
         .accessibilityAdjustableAction { direction in
             select(CGFloat(index + (direction == .increment ? 1 : -1)), true)

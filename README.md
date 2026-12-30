@@ -32,7 +32,7 @@ On iPhone and iPad, swipe horizontally to turn the entire page. Pull the first n
 
 **Dark Glass** syncs as a per-note style. On Mac it blurs the desktop behind the window. On iPhone and iPad, turn on **Use rear camera** for that note on each device to see a blurred live preview under a dark wash. No video is saved or synced. The background stays dark when the camera is off or unavailable, or when Reduce Transparency is enabled.
 
-Choose **… → View history…** to search the last 60 days, select a timestamp and preview or restore the title, text and images. On iPhone and iPad, drag down the right-hand scale for older drafts or up for newer ones. Tap the magnifier to search titles and text, then tap Revert to restore the visible card. Restoring backs up the current nonempty contents and keeps the page’s emoji and color. Hexjot saves versions after 30 seconds of inactivity, at five-minute intervals while typing, and before clearing or removing images.
+Choose **… → Time Machine…** to search the last 60 days, select a timestamp and preview or restore the title, text and images. On iPhone and iPad, drag down the right-hand scale for older drafts or up for newer ones. Tap the magnifier to search titles and text, then tap Revert to restore the visible card. Restoring backs up the current nonempty contents and keeps the page’s emoji and color. Hexjot saves versions after 30 seconds of inactivity, at five-minute intervals while typing, and before clearing or removing images.
 
 On Mac, drag down on the right-hand scale for older versions or up for newer ones. Press Command-F to search. Note switching is locked while browsing. Use Revert to restore the preview or the back arrow to leave without changes.
 

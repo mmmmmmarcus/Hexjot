@@ -62,7 +62,7 @@ struct NoteOptionsPanel: View {
                     #endif
                 }
                 .disabled(store.selectedNote?.canClear != true)
-                actionRow("View history…", icon: "clock.arrow.circlepath", action: history)
+                actionRow("Time Machine…", icon: "clock.arrow.circlepath", action: history)
             }
         }
         #if os(iOS)

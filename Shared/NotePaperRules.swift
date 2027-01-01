@@ -1,5 +1,26 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
+
+extension LinedPaperColor {
+    // The thumbnail always shows the light paper, even in dark mode.
+    var lightRule: Color {
+        switch self {
+        case .white: Color(.sRGB, red: 187/255, green: 221/255, blue: 248/255)
+        case .yellow: Color(red: 0.52, green: 0.35, blue: 0.02).opacity(0.24)
+        case .green: Color(red: 0.08, green: 0.36, blue: 0.17).opacity(0.23)
+        }
+    }
+
+    var darkRule: Color {
+        switch self {
+        case .white: Color(white: 67/255)
+        case .yellow: Color(red: 1, green: 0.84, blue: 0.42).opacity(0.16)
+        case .green: Color(red: 0.57, green: 0.94, blue: 0.68).opacity(0.16)
+        }
+    }
+}
+
 
 /// Lined Paper geometry in the text view's flipped coordinates; pure for `Tools/note-test.swift`.
 enum NotePaperRules {

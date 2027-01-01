@@ -89,9 +89,5 @@
 "Clear a note before restoring the welcome note." = "请先清空一篇笔记，再恢复欢迎笔记。";
 "White" = "白色";
 "Dark Glass" = "暗玻璃";
-"Use rear camera" = "使用后置摄像头";
-"Only for this note on this device. No video is saved or synced." = "仅在此设备的这张笔记中使用。不会保存或同步视频。";
-"Camera preview is paused while Reduce Transparency is on." = "开启「降低透明度」时暂停相机预览。";
-"Rear camera unavailable. Dark Glass uses a static background." = "后置摄像头不可用，暗玻璃将使用静态背景。";
 "Camera access is off. Allow access in Settings to use the live background." = "相机权限已关闭。请在设置中允许访问相机，以使用实时背景。";
 "App Icon" = "应用图标";

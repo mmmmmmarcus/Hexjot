@@ -2,9 +2,8 @@ import Foundation
 
 /// Which side a newly opened Note slides in from. Foundation-only and pure so `Tools/note-ios-test.swift` pins it.
 enum NoteSwitchMotion {
-    static func railOwner(position: CGFloat, width: CGFloat, rail: CGFloat) -> Int? {
-        guard width > 0, rail > 0 else { return nil }
-        return Int(floor(position + (width - rail / 2) / width))
+    static func emphasis(index: Int, position: CGFloat) -> CGFloat {
+        max(0, 1 - abs(CGFloat(index) - max(0, position)))
     }
 
     /// 1 slides in from the right, -1 from the left. A page turn wins over positions, since next wraps from the last Note to the first.

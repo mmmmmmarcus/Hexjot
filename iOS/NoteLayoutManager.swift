@@ -32,8 +32,6 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     var checkboxes: [Checkbox] = []
     /// Cleared list dashes, each drawn as a disc in the cell the dash left behind.
     var bullets: [NSRange] = []
-    /// Fills a completed todo: the Note's tint, or the app accent when it has none.
-    var accent = UIColor.tintColor
     /// Space after every line fragment; nonzero only on Lined Paper, and never an attribute in the storage.
     var paperLineSpacing: CGFloat = 0
 
@@ -184,7 +182,8 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 context.strokePath()
                 continue
             }
-            fill(box, radius: NotesTheme.Radius.checkbox, color: accent, in: context)
+            // The cursor can be white on dark glass. Keep the white tick on system blue.
+            fill(box, radius: NotesTheme.Radius.checkbox, color: .systemBlue, in: context)
             // The view is flipped, so the tick dips to `maxY` in the middle and rises to `minY` on the right.
             context.move(to: CGPoint(x: box.minX + side * 0.26, y: box.midY + side * 0.02))
             context.addLine(to: CGPoint(x: box.minX + side * 0.44, y: box.maxY - side * 0.26))

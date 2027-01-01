@@ -67,19 +67,19 @@ struct NotesRootView: View {
             let sign: CGFloat = direction == .leftToRight ? 1 : -1
             let current = isShowingSettings ? -1 : index
             let position = CGFloat(current) - pull
-            // A system side rail stays in place while screens pass underneath.
-            // Give its trailing item to just the screen covering its midpoint.
-            let rail = bounds.safeAreaInsets.trailing
-            let owner = NoteSwitchMotion.railOwner(position: position, width: width, rail: rail)
             ZStack {
-                settingsPage(showButton: owner == nil || owner == -1)
+                MobileSettingsView(sync: sync) { isShowingSettings = false }
+                    .frame(width: bounds.size.width)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+                    .environment(\.colorScheme, systemScheme)
                     .offset(x: reduceMotion ? 0 : (-1 - position) * width * sign)
                     .opacity(reduceMotion ? max(0, -position) : 1)
                     .allowsHitTesting(isShowingSettings)
                     .accessibilityHidden(!isShowingSettings)
                 ForEach(Array(store.notes.enumerated()), id: \.element.id) { i, note in
                     let delta = CGFloat(i) - position
-                    page(note, contentWidth: bounds.size.width, showButton: owner == nil || owner == i)
+                    page(note, contentWidth: bounds.size.width)
                         .offset(x: reduceMotion ? 0 : delta * width * sign)
                         .opacity(reduceMotion ? max(0, 1 - abs(delta)) : 1)
                         .allowsHitTesting(i == current)
@@ -100,52 +100,49 @@ struct NotesRootView: View {
         }
     }
 
-    private func settingsPage(showButton: Bool) -> some View {
-        NavigationStack {
-            MobileSettingsView(sync: sync) { isShowingSettings = false }
+    private func page(_ note: SpotterNote, contentWidth: CGFloat) -> some View {
+        let active = !showingHistory && !isShowingSettings && store.selectedID == note.id
+        let surface = store.surface(for: note)
+        return MobileNotePage(store: store, note: note, active: active)
+            .frame(width: contentWidth)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SyncBanner(sync: sync, showSync: { open(.settings) })
+            }
+            .background {
+                NoteSurface(surface: surface, livePage: active && !isSearching ? note.id : nil)
+                    .ignoresSafeArea()
+            }
+            .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
+    }
+
+    // One native toolbar stays attached to the window throughout the gesture.
+    // Only the page surfaces and marker emphasis track the drag.
+    private var notebook: some View {
+        let dark = !isShowingSettings && store.selectedNote.map { store.surface(for: $0).tint == .black } == true
+        return NavigationStack {
+            pages
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        Image(systemName: "gearshape").accessibilityLabel("Settings")
+                        if isShowingSettings {
+                            Image(systemName: "gearshape").accessibilityLabel("Settings")
+                        } else {
+                            NoteMarkerStrip(notes: store.notes, selectedID: store.selectedID,
+                                            position: CGFloat(index) - pull, select: store.select)
+                        }
                     }
-                    if showButton {
-                        ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if isShowingSettings {
                             Button("Show Notes", systemImage: "chevron.right") { isShowingSettings = false }
+                        } else {
+                            optionsButton
                         }
                     }
                 }
         }
-    }
-
-    // The pager moves a whole screen. Its toolbar and material belong to the
-    // visible page even before the selection binding commits a swipe.
-    private func page(_ note: SpotterNote, contentWidth: CGFloat, showButton: Bool) -> some View {
-        let active = !showingHistory && !isShowingSettings && store.selectedID == note.id
-        let surface = store.surface(for: note)
-        return NavigationStack {
-            MobileNotePage(store: store, note: note, active: active)
-                // The Duo status rail changes the available width while moving.
-                // Keep the original line breaks until the next window resize.
-                .frame(width: contentWidth)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    SyncBanner(sync: sync, showSync: { open(.settings) })
-                }
-                .background {
-                    NoteSurface(surface: surface, livePage: active && !showingHistory && !isSearching ? note.id : nil)
-                        .ignoresSafeArea()
-                }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        NoteMarkerStrip(notes: store.notes, selectedID: note.id, select: store.select)
-                    }
-                    if showButton {
-                        ToolbarItem(placement: .topBarTrailing) { optionsButton }
-                    }
-                }
-        }
-        .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
+        .environment(\.colorScheme, dark ? .dark : systemScheme)
     }
 
     private func closeHistory() {
@@ -159,7 +156,7 @@ struct NotesRootView: View {
     }
 
     var body: some View {
-        pages
+        notebook
             .background {
                 Button("Settings") { open(.settings) }
                     .keyboardShortcut(",", modifiers: .command)
@@ -219,6 +216,7 @@ struct NotesRootView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .ignoresSafeArea(.container, edges: .horizontal)
                 .presentationSizing(.form)
                 .presentationCompactAdaptation(.sheet)
                 .presentationDetents([.height(optionsHeight), .large])
@@ -248,7 +246,8 @@ private struct MobileNotePage: View {
             PageImages(store: store, note: note).padding(.horizontal, NotesTheme.Spacing.xxl)
             NoteTextEditor(
                 text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
-                noteID: note.id, tint: tint, background: style, active: active,
+                noteID: note.id, tint: tint, background: style,
+                paperColor: surface.appearance.linedPaperColor ?? .white, active: active,
                 focusRequest: store.editorFocusRequest, positions: store.positions,
                 findRequest: store.findRequest,
                 onPage: { index in
@@ -265,6 +264,7 @@ private struct MobileNotePage: View {
 private struct NoteSurface: View {
     let surface: (appearance: NoteAppearance, tint: NoteTint?)
     var livePage: UUID? = nil
+    @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -275,8 +275,9 @@ private struct NoteSurface: View {
         ZStack {
             if style == .frosted {
                 Color(white: 0.19)
-                if let livePage, !reduceTransparency {
-                    CameraGlass(page: livePage).id(livePage)
+                if let livePage, !reduceTransparency, scene == .active,
+                   AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                    CameraPreview().id(livePage).accessibilityHidden(true)
                 }
                 FrostedWash()
             } else if style == .linedPaper {
@@ -288,17 +289,14 @@ private struct NoteSurface: View {
                 // Clear reveals the app canvas on iOS.
                 let neutral = Color(uiColor: .systemBackground)
                 neutral
-                if !reduceTransparency {
-                    if style == .plain {
-                        Color.clear.glassEffect(.regular, in: Rectangle())
-                            .opacity(0.7)
-                    }
+                if !reduceTransparency && style == .plain {
+                    Color.clear.glassEffect(.clear, in: Rectangle())
                 }
                 if tint == .black {
                     BlackGlassWash(strength: appearance.glassStrength)
                 } else if style == .plain {
                     neutral.mix(with: accent ?? neutral, by: appearance.glassStrength)
-                        .opacity(0.36)
+                        .opacity(0.20)
                         .animation(reduceMotion ? nil : NoteAppearancePanel.tintAnimation, value: tint)
                 }
             }
@@ -462,65 +460,11 @@ private struct MobileHistory: View {
                 .padding(.bottom, 6)
             PageImages(store: store, note: note, readOnly: true).padding(.horizontal, 20)
             NoteTextEditor(text: .constant(note.content), noteID: note.id, tint: surface.tint,
-                           background: surface.appearance.background, active: false, readOnly: true)
+                           background: surface.appearance.background,
+                           paperColor: surface.appearance.linedPaperColor ?? .white, active: false, readOnly: true)
         }
         .background { NoteSurface(surface: surface) }
         .transformEnvironment(\.colorScheme) { if surface.tint == .black { $0 = .dark } }
-    }
-}
-
-// Consent belongs to this device and page. Receiving a style over iCloud
-// must never start a camera on a device where the user hasn't opted in.
-struct CameraGlassControl: View {
-    @AppStorage private var enabled: Bool
-    @State private var permission = AVCaptureDevice.authorizationStatus(for: .video)
-    @Environment(\.scenePhase) private var scene
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    init(page: UUID) {
-        _enabled = AppStorage(wrappedValue: false, "cameraGlass." + page.uuidString)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if reduceTransparency {
-                Text("Camera preview is paused while Reduce Transparency is on.")
-            } else if AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) == nil {
-                Text("Rear camera unavailable. Dark Glass uses a static background.")
-            } else if permission == .denied || permission == .restricted {
-                Text("Camera access is off. Allow access in Settings to use the live background.")
-                Button("Settings") {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-            } else {
-                Toggle("Use rear camera", isOn: Binding(get: { enabled && permission == .authorized }, set: { on in
-                    if !on { enabled = false; return }
-                    Task {
-                        enabled = await AVCaptureDevice.requestAccess(for: .video)
-                        permission = AVCaptureDevice.authorizationStatus(for: .video)
-                    }
-                }))
-                Text("Only for this note on this device. No video is saved or synced.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .onChange(of: scene) { if scene == .active { permission = AVCaptureDevice.authorizationStatus(for: .video) } }
-    }
-}
-
-private struct CameraGlass: View {
-    @AppStorage private var enabled: Bool
-    @Environment(\.scenePhase) private var scene
-
-    init(page: UUID) {
-        _enabled = AppStorage(wrappedValue: false, "cameraGlass." + page.uuidString)
-    }
-
-    var body: some View {
-        if enabled && scene == .active && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
-            CameraPreview().accessibilityHidden(true)
-        }
     }
 }
 

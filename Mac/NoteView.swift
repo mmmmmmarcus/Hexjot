@@ -255,7 +255,6 @@ struct NoteView: View {
                 .offset(x: atEdge ? 0 : offset)
                 .overlay(alignment: .top) {
                     editorToolbar(settingsFraction: settingsFraction(for: motion, progress: progress))
-                        .environment(\.colorScheme, toolbarScheme)
                 }
             }
         }
@@ -296,6 +295,7 @@ struct NoteView: View {
                 ZStack {
                     if settingsFraction < 1 {
                         NotePagination(notes: store.notes, selectedID: store.selectedID, select: select)
+                            .environment(\.colorScheme, toolbarScheme)
                             .offset(x: width * settingsFraction)
                             .allowsHitTesting(!presentation.showingSettings)
                             .accessibilityHidden(presentation.showingSettings)
@@ -350,6 +350,8 @@ struct NoteView: View {
         .buttonStyle(.plain)
         .focusable(false)
         .glassEffect(.regular.interactive(), in: Circle())
+        // Only the button sits on the note. Its popover uses the window’s appearance.
+        .environment(\.colorScheme, toolbarScheme)
         .accessibilityLabel(Text(label))
         .help(Text(label))
     }
@@ -461,14 +463,11 @@ private struct NotePage: View {
                 Theme.Colors.notePaperBackground
             } else if reduceTransparency {
                 Color(nsColor: .windowBackgroundColor)
-            } else if style == .plain {
-                ZStack {
-                    VisualEffectView(material: .hudWindow, blending: .behindWindow)
-                    Color.clear.glassEffect(.regular, in: .rect(cornerRadius: moving ? 0 : Theme.Radius.window))
-                }
-                .opacity(0.7)
             } else {
-                Color.primary.opacity(1.0 / 255)
+                VisualEffectView(material: .hudWindow, blending: .behindWindow)
+                if style == .plain {
+                    Color.clear.glassEffect(.clear, in: .rect(cornerRadius: moving ? 0 : Theme.Radius.window))
+                }
             }
             if glassTint == .black && style != .frosted {
                 BlackGlassWash(strength: appearance.glassStrength)
@@ -503,7 +502,8 @@ private struct NotePage: View {
                 text: preview ? .constant(note.content) : Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
                 noteID: note.id,
                 tint: glassTint,
-                background: appearance.background, showsTextShadow: needsTextShadow,
+                background: appearance.background, paperColor: appearance.linedPaperColor ?? .white,
+                showsTextShadow: needsTextShadow,
                 focusRequest: store.editorFocusRequest,
                 active: active,
                 positions: preview ? nil : store.positions, focus: focus,

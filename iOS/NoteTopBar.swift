@@ -4,6 +4,7 @@ import SwiftUI
 struct NoteMarkerStrip: View {
     let notes: [SpotterNote]
     let selectedID: UUID?
+    let position: CGFloat
     let select: (SpotterNote) -> Void
 
     var body: some View {
@@ -25,11 +26,13 @@ struct NoteMarkerStrip: View {
 
     private var markers: some View {
         HStack(spacing: 0) {
-            ForEach(notes) { note in
+            ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
                 Button {
                     select(note)
                 } label: {
-                    NoteMarker(note: note, isSelected: note.id == selectedID)
+                    NoteMarker(note: note, isSelected: note.id == selectedID,
+                               emphasis: NoteSwitchMotion.emphasis(index: index, position: position))
+                        .animation(.snappy(duration: 0.24), value: selectedID)
                         .frame(width: NotesTheme.Size.markerWidth, height: NotesTheme.Size.markerHeight)
                         .contentShape(Rectangle())
                 }
@@ -51,15 +54,16 @@ struct NoteMarkerStrip: View {
 struct NoteMarker: View {
     let note: SpotterNote
     let isSelected: Bool
+    var emphasis: CGFloat = 1
 
     var body: some View {
         if let emoji = note.emoji {
             Text(emoji)
                 .font(.system(size: NotesTheme.Size.markerEmoji))
-                .opacity(isSelected ? 1 : NotesTheme.Opacity.markerDimmed)
+                .opacity(NotesTheme.Opacity.markerDimmed + (1 - NotesTheme.Opacity.markerDimmed) * Double(emphasis))
                 .fixedSize()
         } else {
-            let size = isSelected ? NotesTheme.Size.markerDotSelected : NotesTheme.Size.markerDot
+            let size = NotesTheme.Size.markerDot + (NotesTheme.Size.markerDotSelected - NotesTheme.Size.markerDot) * emphasis
             Circle()
                 .fill(Color(uiColor: NotesTheme.Colors.markerDot(note.tint, isSelected: isSelected)))
                 .frame(width: size, height: size)

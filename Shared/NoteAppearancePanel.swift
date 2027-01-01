@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+#endif
 
 struct NoteOptionsPanel: View {
     @ObservedObject var store: NoteStore
@@ -69,7 +72,7 @@ struct NoteOptionsPanel: View {
         .font(.subheadline)
         .padding(16)
         .padding(.top, 8)
-        .frame(maxWidth: 360)
+        .frame(maxWidth: .infinity)
         #else
         .font(.system(size: 13))
         .padding(16)
@@ -109,7 +112,54 @@ struct NoteAppearancePanel: View {
     private var style: NoteBackgroundStyle { store.backgroundStyle }
     private var tint: NoteTint? { store.selectedNote?.tint }
 
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scene
+    @State private var showCameraSettings = false
+    @State private var pendingPage: UUID?
+    @State private var requesting = false
+
+    var body: some View {
+        controls
+            .alert("Dark Glass", isPresented: $showCameraSettings) {
+                Button("Cancel", role: .cancel) {}
+                Button("Settings") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    pendingPage = store.selectedID
+                    UIApplication.shared.open(url)
+                }
+            } message: {
+                Text("Camera access is off. Allow access in Settings to use the live background.")
+            }
+            .onChange(of: scene) { _, phase in
+                guard phase == .active, let page = pendingPage else { return }
+                pendingPage = nil
+                if page == store.selectedID, AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                    store.setBackgroundStyle(.frosted)
+                }
+            }
+    }
+
+    // Commit only after permission is granted, so denial never changes the synced note.
+    private func selectGlass() {
+        guard !requesting, let page = store.selectedID else { return }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        if status == .authorized {
+            store.setBackgroundStyle(.frosted)
+        } else if status == .notDetermined {
+            requesting = true
+            Task {
+                defer { requesting = false }
+                if await AVCaptureDevice.requestAccess(for: .video), store.selectedID == page {
+                    store.setBackgroundStyle(.frosted)
+                }
+            }
+        } else {
+            showCameraSettings = true
+        }
+    }
+    #else
     var body: some View { controls }
+    #endif
 
     private func setTint(_ value: NoteTint?) {
         guard style == .plain else { return }
@@ -183,7 +233,7 @@ struct NoteAppearancePanel: View {
                         for row in 0..<4 {
                             let y = 10 + CGFloat(row) * 44 / 3
                             let rule = CGRect(x: 0, y: y - 0.25, width: size.width, height: 0.5)
-                            context.fill(Path(rule), with: .color(.black.opacity(0.20)))
+                            context.fill(Path(rule), with: .color(store.linedPaperColor.lightRule))
                         }
                         let margin = CGRect(x: 19.5, y: 0, width: 1, height: size.height)
                         context.fill(Path(margin), with: .color(Color(red: 219/255, green: 42/255, blue: 10/255)))
@@ -203,20 +253,11 @@ struct NoteAppearancePanel: View {
                 preview(.frosted, "Dark Glass") {
                     LinearGradient(colors: [.teal, .indigo, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
                         .overlay { FrostedWash() }
-                        .overlay {
-                            #if os(iOS)
-                            Image(systemName: "camera.fill").foregroundStyle(.white)
-                            #else
-                            Image(systemName: "macwindow").foregroundStyle(.white)
-                            #endif
-                        }
+                        #if os(macOS)
+                        .overlay { Image(systemName: "macwindow").foregroundStyle(.white) }
+                        #endif
                 }
             }
-            #if os(iOS)
-            if style == .frosted, let page = store.selectedID {
-                CameraGlassControl(page: page).id(page)
-            }
-            #endif
             if style == .plain {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
@@ -287,9 +328,19 @@ struct NoteAppearancePanel: View {
 
     private func preview<Content: View>(_ option: NoteBackgroundStyle, _ title: LocalizedStringKey,
                                         @ViewBuilder content: () -> Content) -> some View {
-        Button { store.setBackgroundStyle(option) } label: {
+        Button {
+            #if os(iOS)
+            if option == .frosted { selectGlass(); return }
+            #endif
+            store.setBackgroundStyle(option)
+        } label: {
             content()
+                #if os(iOS)
+                .frame(maxWidth: .infinity)
+                .frame(height: 64)
+                #else
                 .frame(width: 63, height: 64)
+                #endif
                 .clipShape(Self.card)
                 .overlay {
                     if option == .plain {

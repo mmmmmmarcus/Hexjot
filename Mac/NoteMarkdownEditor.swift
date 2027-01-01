@@ -157,6 +157,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
     let tint: NoteTint?
     var showsTint = true
     var background: NoteBackgroundStyle = .plain
+    var paperColor: LinedPaperColor = .white
     var showsTextShadow = false
     var focusRequest = 0
     var active = true
@@ -339,7 +340,8 @@ struct NoteMarkdownEditor: NSViewRepresentable {
             if parent.active != incoming.active { textView?.isEditable = incoming.active }
             let selectionChanged = parent.showsTint != incoming.showsTint
             let tintChanged = parent.tint != incoming.tint
-            let backgroundChanged = parent.background != incoming.background || parent.showsTextShadow != incoming.showsTextShadow
+            let backgroundChanged = parent.background != incoming.background
+                || parent.paperColor != incoming.paperColor || parent.showsTextShadow != incoming.showsTextShadow
             parent = incoming
             guard let textView else { return }
             if tintChanged || selectionChanged { applyTint() }
@@ -384,7 +386,7 @@ struct NoteMarkdownEditor: NSViewRepresentable {
                 manager.showsTextShadow = parent.showsTextShadow
                 textView.needsDisplay = true
             }
-            textView.drawsRules = parent.background == .linedPaper
+            textView.ruleColor = parent.background == .linedPaper ? parent.paperColor : nil
             refreshScroller()
         }
 
@@ -1372,16 +1374,16 @@ enum NotePaperLayout {
 
 @MainActor
 private final class NoteTextView: NSTextView {
-    var drawsRules = false {
-        didSet { if oldValue != drawsRules { needsDisplay = true } }
+    var ruleColor: LinedPaperColor? {
+        didSet { if oldValue != ruleColor { needsDisplay = true } }
     }
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard drawsRules else { return }
+        guard let ruleColor else { return }
         let scale = window?.backingScaleFactor ?? 2
         let stroke = NotePaperRules.strokeWidth(scale: scale)
-        NSColor(Theme.Colors.notePaperRule).setFill()
+        NSColor(Theme.Colors.notePaperRule(ruleColor)).setFill()
         for y in NotePaperLayout.ruleOffsets(in: rect, of: self) {
             let snapped = NotePaperRules.snapped(y, scale: scale)
             NSRect(x: rect.minX, y: snapped - stroke / 2, width: rect.width, height: stroke)

@@ -7,6 +7,7 @@ struct NoteTextEditor: UIViewRepresentable {
     let noteID: UUID
     let tint: NoteTint?
     var background: NoteBackgroundStyle = .plain
+    var paperColor: LinedPaperColor = .white
     var active = true
     var readOnly = false
     var focusRequest = 0
@@ -118,6 +119,7 @@ struct NoteTextEditor: UIViewRepresentable {
             let noteChanged = parent.noteID != incoming.noteID
             let tintChanged = parent.tint != incoming.tint
             let backgroundChanged = parent.background != incoming.background
+                || parent.paperColor != incoming.paperColor
             let findRequested = parent.findRequest != incoming.findRequest
             if noteChanged { savePosition() }
             if parent.active && !incoming.active {
@@ -309,20 +311,11 @@ struct NoteTextEditor: UIViewRepresentable {
             textView?.tintColor = parent.tint.map(NotesTheme.Colors.tintAccent)
         }
 
-        /// Untinted paper takes its own blue rules and red margin; a tinted Note gets neutral rules and a margin in its tint.
         private func applyBackground() {
-            let ink: NotePaperInk? =
-                switch parent.background {
-                case .plain, .frosted, .transparent, .blankPaper, .dottedPaper, .gridPaper: nil
-                case .linedPaper:
-                    if let tint = parent.tint {
-                        NotePaperInk(
-                            rule: NotesTheme.Colors.paperTintedRule,
-                            margin: NotesTheme.Colors.paperTintedMargin(tint))
-                    } else {
-                        NotePaperInk(rule: NotesTheme.Colors.paperRule, margin: NotesTheme.Colors.paperMargin)
-                    }
-                }
+            let ink = parent.background == .linedPaper
+                ? NotePaperInk(rule: NotesTheme.Colors.paperRule(parent.paperColor),
+                               margin: NotesTheme.Colors.paperMargin)
+                : nil
             textView?.setPaperInk(ink)
         }
 
@@ -485,13 +478,6 @@ final class NoteTextView: UITextView {
             bodyFont: NotesTheme.Fonts.body)
         paperView.show(band: band, ruleOffsets: offsets, scale: scale)
         paperBand = band
-    }
-
-    override func tintColorDidChange() {
-        super.tintColorDidChange()
-        guard let layout = layoutManager as? NoteLayoutManager else { return }
-        layout.accent = tintColor
-        layout.invalidateDisplay(forCharacterRange: NSRange(location: 0, length: textStorage.length))
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {

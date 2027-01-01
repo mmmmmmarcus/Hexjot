@@ -46,16 +46,16 @@ enum Theme {
         static func noteTintWash(_ tint: NoteTint?, strength: Double, paper: Bool) -> Color {
             let neutral = paper ? notePaperBackground : Color(nsColor: .windowBackgroundColor)
             let color = tint.map(noteTintAccent) ?? neutral
-            return neutral.mix(with: color, by: strength).opacity(0.36)
+            return neutral.mix(with: color, by: strength).opacity(paper ? 0.36 : 0.20)
         }
 
         // Lined Paper's untinted page, rules and margin: Clackety Clack's paper stops, opaque in both appearances.
         static let notePaperBackground = adaptive(
             dark: Color(.sRGB, red: 41 / 255, green: 41 / 255, blue: 41 / 255),
             light: Color(.sRGB, red: 1, green: 1, blue: 1))
-        static let notePaperRule = adaptive(
-            dark: Color(.sRGB, red: 67 / 255, green: 67 / 255, blue: 67 / 255),
-            light: Color(.sRGB, red: 187 / 255, green: 221 / 255, blue: 248 / 255))
+        static func notePaperRule(_ color: LinedPaperColor) -> Color {
+            adaptive(dark: color.darkRule, light: color.lightRule)
+        }
         static let notePaperMargin = adaptive(
             dark: Color(.sRGB, red: 92 / 255, green: 69 / 255, blue: 76 / 255),
             light: Color(.sRGB, red: 239 / 255, green: 165 / 255, blue: 171 / 255))

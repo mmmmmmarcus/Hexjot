@@ -198,14 +198,13 @@ struct NoteIOSTests {
         check("an edited Note moved to the front is measured where it now sits", 1, slide(b, c, [a, b, c], [b, a, c]))
         check("an unknown Note falls back to the right", 1, slide(a, fresh, [a], [a]))
 
-        check("ordinary screens keep per-page toolbar items", nil,
-              NoteSwitchMotion.railOwner(position: 0.5, width: 390, rail: 0))
-        check("first note still covers the rail during a tiny drag", 0,
-              NoteSwitchMotion.railOwner(position: 0.05, width: 466, rail: 84))
-        check("the incoming note owns the rail before release", 1,
-              NoteSwitchMotion.railOwner(position: 0.4, width: 466, rail: 84))
-        check("settings owns the rail after opening", -1,
-              NoteSwitchMotion.railOwner(position: -1, width: 466, rail: 84))
+        for step in 0...16 {
+            let position = CGFloat(step) / 16
+            let weights = (0..<6).map { NoteSwitchMotion.emphasis(index: $0, position: position) }
+            check("marker highlight follows the drag at step \(step)", [1-position, position, 0, 0, 0, 0], weights)
+        }
+        check("pulling toward Settings keeps the first marker", 1,
+              NoteSwitchMotion.emphasis(index: 0, position: -0.4))
 
         check("Settings resists a half pull", CGFloat(0.4125),
               SettingsPull.progress(distance: 200, width: 400, exiting: false))

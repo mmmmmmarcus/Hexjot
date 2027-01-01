@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var hotKeys: HotKeyCenter
     @ObservedObject var sync: NoteCloudSyncManager
-    @ObservedObject var updates: UpdateChecker
     @ObservedObject var store: NoteStore
     let replay: () -> Void
 
@@ -63,10 +62,11 @@ struct SettingsView: View {
             }
 
             HStack(spacing: Theme.Spacing.xl) {
-                Text("Version \(updates.currentVersion)")
+                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")")
                     .font(.caption)
                     .foregroundStyle(.primary.opacity(0.8))
                 ReplayOnboardingButton(store: store, showNote: replay)
+                PrivacyPolicyLink()
             }
             .padding(.bottom, Theme.Spacing.xxl)
         }

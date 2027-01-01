@@ -119,5 +119,6 @@ struct MobileSettingsView: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
         Text("Version \(version)").font(.footnote).foregroundStyle(.secondary)
         ReplayOnboardingButton(store: model.store, showNote: dismiss)
+        PrivacyPolicyLink()
     }
 }

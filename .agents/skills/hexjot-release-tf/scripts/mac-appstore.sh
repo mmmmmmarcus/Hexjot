@@ -2,7 +2,8 @@
 # Archives the sandboxed Mac App Store build (target HexjotAppStore) and uploads it to App Store Connect.
 # It shares the iOS bundle identifier, so the build lands on the same app record as a macOS build.
 set -euo pipefail
-umask 077
+# App Store validation rejects a Mac package whose files only the owner can read, so keep the default mask.
+umask 022
 fail() { echo "$*" >&2; exit 1; }
 usage='mac-appstore.sh archive VERSION BUILD | verify VERSION BUILD ARCHIVE | upload VERSION BUILD'
 here="$(cd "$(dirname "$0")" && pwd)"

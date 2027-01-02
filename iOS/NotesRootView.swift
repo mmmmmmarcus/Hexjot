@@ -274,6 +274,7 @@ private struct NoteSurface: View {
     let surface: (appearance: NoteAppearance, tint: NoteTint?)
     var livePage: UUID? = nil
     @Environment(\.scenePhase) private var scene
+    @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -291,6 +292,15 @@ private struct NoteSurface: View {
                 FrostedWash()
             } else if style == .linedPaper {
                 LinedPaperFill(color: appearance.linedPaperColor ?? .white)
+                    .overlay(alignment: .leading) {
+                        let stroke = NotePaperRules.strokeWidth(scale: scale)
+                        let x = NotePaperRules.marginX(textInset: NotesTheme.Spacing.xxl, scale: scale)
+                        Rectangle()
+                            .fill(Color(uiColor: NotesTheme.Colors.paperMargin))
+                            .frame(width: stroke)
+                            .padding(.leading, x - stroke / 2)
+                            .accessibilityHidden(true)
+                    }
             } else if style.isPaper {
                 Color(uiColor: NotesTheme.Colors.paperBackground)
                 NotebookTexture(style: style)

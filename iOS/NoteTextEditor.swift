@@ -312,11 +312,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         private func applyBackground() {
-            let ink = parent.background == .linedPaper
-                ? NotePaperInk(rule: NotesTheme.Colors.paperRule(parent.paperColor),
-                               margin: NotesTheme.Colors.paperMargin)
-                : nil
-            textView?.setPaperInk(ink)
+            textView?.setPaperRule(parent.background == .linedPaper
+                ? NotesTheme.Colors.paperRule(parent.paperColor) : nil)
         }
 
         private static func evaluate(_ expression: String) -> String? {
@@ -337,7 +334,6 @@ final class NoteTextView: UITextView {
     var restyleHandler: (() -> Void)?
     var navigationHandler: ((NoteNavigationDirection) -> Void)?
     private let paperView = NotePaperView()
-    private var paperInk: NotePaperInk?
     /// The content rect the page's rules were last built for; scrolling within it costs nothing.
     private var paperBand = CGRect.null
     private var paperNeedsUpdate = false
@@ -436,34 +432,22 @@ final class NoteTextView: UITextView {
         didSet { if contentSize != oldValue { setNeedsPaperUpdate() } }
     }
 
-    /// Lined Paper moves the text right of the margin and spaces its lines; Plain restores the exact insets and spacing. Nothing is written into the text storage.
-    func setPaperInk(_ ink: NotePaperInk?) {
-        guard ink != paperInk else { return }
-        let wasRuled = paperInk != nil
-        paperInk = ink
-        paperView.ink = ink
-        paperView.isHidden = ink == nil
-        let isRuled = ink != nil
-        if wasRuled != isRuled, let layout = layoutManager as? NoteLayoutManager {
-            var inset = Self.baseInset
-            if isRuled { inset.left += NotePaperRules.leadingInset(textInset: inset.left) }
-            textContainerInset = inset
-            layout.paperLineSpacing = isRuled ? NotePaperRules.extraLineSpacing : 0
-            layout.invalidateLayout(
-                forCharacterRange: NSRange(location: 0, length: textStorage.length), actualCharacterRange: nil)
-        }
+    func setPaperRule(_ color: UIColor?) {
+        guard paperView.ruleColor != color else { return }
+        paperView.ruleColor = color
+        paperView.isHidden = color == nil
         setNeedsPaperUpdate()
     }
 
     func setNeedsPaperUpdate() {
-        guard paperInk != nil else { return }
+        guard !paperView.isHidden else { return }
         paperNeedsUpdate = true
         setNeedsLayout()
     }
 
     /// Rebuilds the rules for a band of one viewport above and below the visible rows, only when the layout changed or the view scrolled out of it.
     private func layoutPaper() {
-        guard paperInk != nil, let layout = layoutManager as? NoteLayoutManager else { return }
+        guard !paperView.isHidden, let layout = layoutManager as? NoteLayoutManager else { return }
         let visible = bounds
         guard paperNeedsUpdate || !paperBand.contains(visible) || paperBand.width != visible.width
         else { return }

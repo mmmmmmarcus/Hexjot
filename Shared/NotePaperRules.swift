@@ -24,25 +24,11 @@ extension LinedPaperColor {
 
 /// Lined Paper geometry in the text view's flipped coordinates; pure for `Tools/note-test.swift`.
 enum NotePaperRules {
-    /// The margin line's distance from the page's left edge.
-    static let marginOffset: CGFloat = 28
-    /// Clear space between the margin line and the first character.
+    /// Place the margin in the existing gutter, without changing the text inset.
     static let marginGap: CGFloat = 10
-    /// Added after every ruled line so a descender never touches its rule; the rule sits mid-gap.
-    static let extraLineSpacing: CGFloat = 4
 
-    /// Extra left inset that moves text from the shared inset to just right of the margin line.
-    static func leadingInset(textInset: CGFloat) -> CGFloat {
-        max(0, marginOffset + marginGap - textInset)
-    }
-
-    /// How far below a baseline a rule falls: past the font's descent, centred in the added spacing.
-    static func ruleDepth(descent: CGFloat) -> CGFloat {
-        descent + extraLineSpacing / 2
-    }
-
-    static func rowHeight(lineHeight: CGFloat) -> CGFloat {
-        lineHeight + extraLineSpacing
+    static func marginX(textInset: CGFloat, scale: CGFloat) -> CGFloat {
+        snapped(max(strokeWidth(scale: scale) / 2, textInset - marginGap), scale: scale)
     }
 
     /// Rules and the margin are two device pixels wide: one point on Retina, crisp on any display.
@@ -54,10 +40,6 @@ enum NotePaperRules {
     static func snapped(_ value: CGFloat, scale: CGFloat) -> CGFloat {
         let scale = max(scale, 1)
         return (value * scale).rounded(.down) / scale
-    }
-
-    static func marginX(scale: CGFloat) -> CGFloat {
-        snapped(marginOffset, scale: scale)
     }
 
     /// Indices n ≥ 0 of rows `firstRuleY + n * rowHeight` inside `minY...maxY` (the dirty rect only).

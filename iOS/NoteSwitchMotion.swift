@@ -2,6 +2,14 @@ import Foundation
 
 /// Which side a newly opened Note slides in from. Foundation-only and pure so `Tools/note-ios-test.swift` pins it.
 enum NoteSwitchMotion {
+    /// Keep the end markers selected when the finger travels beyond the strip.
+    static func markerIndex(x: CGFloat, width: CGFloat, count: Int, rightToLeft: Bool) -> Int? {
+        guard width > 0, count > 0 else { return nil }
+        let fraction = min(1, max(0, x / width))
+        let slot = min(count - 1, Int(fraction * CGFloat(count)))
+        return rightToLeft ? count - 1 - slot : slot
+    }
+
     static func emphasis(index: Int, position: CGFloat) -> CGFloat {
         max(0, 1 - abs(CGFloat(index) - max(0, position)))
     }

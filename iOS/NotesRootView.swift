@@ -116,6 +116,16 @@ struct NotesRootView: View {
             .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
     }
 
+    private var noteAction: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            if isShowingSettings {
+                Button("Show Notes", systemImage: "chevron.right") { isShowingSettings = false }
+            } else {
+                optionsButton
+            }
+        }
+    }
+
     // One native toolbar stays attached to the window throughout the gesture.
     // Only the page surfaces and marker emphasis track the drag.
     private var notebook: some View {
@@ -133,12 +143,11 @@ struct NotesRootView: View {
                                             position: CGFloat(index) - pull, select: store.select)
                         }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if isShowingSettings {
-                            Button("Show Notes", systemImage: "chevron.right") { isShowingSettings = false }
-                        } else {
-                            optionsButton
-                        }
+                    if #available(iOS 27.1, *) {
+                        // Keep the action on Duo’s side bar even when the marker strip needs a horizontal bar.
+                        noteAction.axisBehavior(.verticalPreferred)
+                    } else {
+                        noteAction
                     }
                 }
         }

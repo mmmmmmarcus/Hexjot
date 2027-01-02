@@ -190,6 +190,18 @@ struct NoteIOSTests {
         check("previous comes in from the left", -1, slide(b, a, [a, b, c], [a, b, c], .previous))
         check("next wrapping to the first Note still comes from the right", 1, slide(c, a, [a, b, c], [a, b, c], .next))
         check("previous wrapping to the last Note still comes from the left", -1, slide(a, c, [a, b, c], [a, b, c], .previous))
+        for width: CGFloat in [216, 154] {
+            let positions = [-10, 0, 1, 2, 3, 4, 5, 6, 3, 0].map { (CGFloat($0) + 0.5) * width / 6 }
+            for rtl in [false, true] {
+                let expected = [0, 0, 1, 2, 3, 4, 5, 5, 3, 0].map { Optional(rtl ? 5 - $0 : $0) }
+                check("scrub markers at width \(width), RTL \(rtl)", expected, positions.map {
+                    NoteSwitchMotion.markerIndex(x: $0, width: width, count: 6, rightToLeft: rtl)
+                })
+            }
+        }
+        check("no selection before layout", nil, NoteSwitchMotion.markerIndex(x: 5, width: 0, count: 6, rightToLeft: false))
+        check("no markers", nil, NoteSwitchMotion.markerIndex(x: 5, width: 216, count: 0, rightToLeft: false))
+
         check("a marker further along comes from the right", 1, slide(a, c, [a, b, c], [a, b, c]))
         check("a marker earlier on comes from the left", -1, slide(c, b, [a, b, c], [a, b, c]))
         check("a new Note at the front comes from the left", -1, slide(b, fresh, [a, b, c], [fresh, a, b, c]))

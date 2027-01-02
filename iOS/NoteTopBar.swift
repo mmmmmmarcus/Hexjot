@@ -7,24 +7,9 @@ struct NoteMarkerStrip: View {
     let position: CGFloat
     let select: (SpotterNote) -> Void
 
-    var body: some View {
-        // A strip that fits takes only its own width, which is what lets the bar centre it; one that does not scrolls.
-        ViewThatFits(in: .horizontal) {
-            markers
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) { markers }
-                    .scrollIndicators(.hidden)
-                    .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
-                    .onChange(of: notes.map(\.id)) { reveal(with: proxy) }
-                    .onChange(of: selectedID) { reveal(with: proxy) }
-            }
-        }
-        .frame(height: NotesTheme.Size.markerHeight)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Notes")
-    }
+    @Environment(\.layoutDirection) private var direction
 
-    private var markers: some View {
+    var body: some View {
         HStack(spacing: 0) {
             ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
                 Button {
@@ -33,21 +18,37 @@ struct NoteMarkerStrip: View {
                     NoteMarker(note: note, isSelected: note.id == selectedID,
                                emphasis: NoteSwitchMotion.emphasis(index: index, position: position))
                         .animation(.snappy(duration: 0.24), value: selectedID)
-                        .frame(width: NotesTheme.Size.markerWidth, height: NotesTheme.Size.markerHeight)
+                        .frame(minWidth: 0, idealWidth: NotesTheme.Size.markerWidth, maxWidth: .infinity)
+                        .frame(height: NotesTheme.Size.markerHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(note.label)
                 .accessibilityAddTraits(note.id == selectedID ? .isSelected : [])
-                .id(note.id)
             }
         }
+        .frame(maxWidth: NotesTheme.Size.markerWidth * CGFloat(notes.count))
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .local)
+                .onChanged { value in
+                    guard let index = NoteSwitchMotion.markerIndex(
+                        x: value.location.x, width: stripWidth, count: notes.count,
+                        rightToLeft: direction == .rightToLeft
+                    ), notes[index].id != selectedID else { return }
+
+                    // Suppress the pager and marker animations only for this selection.
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { select(notes[index]) }
+                }
+        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Notes")
     }
 
-    private func reveal(with proxy: ScrollViewProxy) {
-        guard let selectedID else { return }
-        withAnimation { proxy.scrollTo(selectedID, anchor: .center) }
-    }
+    @State private var stripWidth: CGFloat = 0
 }
 
 /// What stands for a Note wherever one is shown small. Selection changes opacity only on an Emoji; a dot also grows, as the Mac's does.

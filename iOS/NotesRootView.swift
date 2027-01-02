@@ -44,6 +44,7 @@ struct NotesRootView: View {
     }
 
     @State private var pull: CGFloat = 0
+    @State private var endStretch: CGFloat = 0
     @Environment(\.layoutDirection) private var direction
 
     private var index: Int {
@@ -79,7 +80,8 @@ struct NotesRootView: View {
                     .accessibilityHidden(!isShowingSettings)
                 ForEach(Array(store.notes.enumerated()), id: \.element.id) { i, note in
                     let delta = CGFloat(i) - position
-                    page(note, contentWidth: bounds.size.width)
+                    page(note, contentWidth: bounds.size.width, pageWidth: width,
+                         stretch: !reduceMotion && i == store.notes.count - 1 ? -sign * endStretch : 0)
                         .offset(x: reduceMotion ? 0 : delta * width * sign)
                         .opacity(reduceMotion ? max(0, 1 - abs(delta)) : 1)
                         .allowsHitTesting(i == current)
@@ -92,7 +94,7 @@ struct NotesRootView: View {
             .animation(reduceMotion ? .linear(duration: 0.14) : .snappy(duration: 0.32), value: current)
             .animation(pull == 0 ? .snappy(duration: 0.28) : nil, value: pull)
             .gesture(PagePan(width: width, sign: sign, current: current, last: store.notes.count - 1,
-                             progress: $pull, turn: turn))
+                             progress: $pull, endStretch: $endStretch, turn: turn))
             .accessibilityScrollAction { edge in
                 if edge == .leading { turn(-1) }
                 if edge == .trailing { turn(1) }
@@ -100,11 +102,12 @@ struct NotesRootView: View {
         }
     }
 
-    private func page(_ note: SpotterNote, contentWidth: CGFloat) -> some View {
+    private func page(_ note: SpotterNote, contentWidth: CGFloat, pageWidth: CGFloat, stretch: CGFloat) -> some View {
         let active = !showingHistory && !isShowingSettings && store.selectedID == note.id
         let surface = store.surface(for: note)
-        return MobileNotePage(store: store, note: note, active: active)
+        return MobileNotePage(store: store, note: note, active: active, trailingSpace: pageWidth - contentWidth)
             .frame(width: contentWidth)
+            .offset(x: stretch)
             .frame(maxWidth: .infinity, alignment: .leading)
             .safeAreaInset(edge: .top, spacing: 0) {
                 SyncBanner(sync: sync, showSync: { open(.settings) })
@@ -239,6 +242,7 @@ private struct MobileNotePage: View {
     @ObservedObject var store: NoteStore
     let note: SpotterNote
     let active: Bool
+    let trailingSpace: CGFloat
     @FocusState private var titleFocused: Bool
     var body: some View {
         let surface = store.surface(for: note)
@@ -256,7 +260,7 @@ private struct MobileNotePage: View {
             NoteTextEditor(
                 text: Binding(get: { note.content }, set: { store.updateContent($0, for: note.id) }),
                 noteID: note.id, tint: tint, background: style,
-                paperColor: surface.appearance.linedPaperColor ?? .white, active: active,
+                paperColor: surface.appearance.linedPaperColor ?? .white, trailingSpace: trailingSpace, active: active,
                 focusRequest: store.editorFocusRequest, positions: store.positions,
                 findRequest: store.findRequest,
                 onPage: { index in
@@ -265,6 +269,9 @@ private struct MobileNotePage: View {
                 onPasteImage: { data in store.attach(to: note.id) { try $0.save(data) } },
                 onNavigate: { store.selectAdjacent($0) },
                 onTitle: { titleFocused = true })
+                // The page aligns its content to the leading edge. Extend only the
+                // editor canvas through the remaining space under the side toolbar.
+                .padding(.trailing, -trailingSpace)
         }
         .onChange(of: active) { if !active { titleFocused = false } }
     }
@@ -593,6 +600,7 @@ private struct PagePan: UIGestureRecognizerRepresentable {
     let current: Int
     let last: Int
     @Binding var progress: CGFloat
+    @Binding var endStretch: CGFloat
     let turn: (Int) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
@@ -611,8 +619,12 @@ private struct PagePan: UIGestureRecognizerRepresentable {
         let distance = abs(x)
         let settings = current == -1 || target == -1
         let valid = target >= -1 && target <= last
+        if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+            withAnimation(.spring(duration: 0.34, bounce: 0.28)) { endStretch = 0 }
+        }
         switch pan.state {
         case .began, .changed:
+            endStretch = target > last ? NoteSwitchMotion.endStretch(distance: distance, width: width) : 0
             let amount = SettingsPull.progress(distance: distance, width: width, exiting: target != -1)
             progress = valid ? -CGFloat(step) * amount : 0
         case .ended:

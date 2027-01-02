@@ -2,6 +2,12 @@ import Foundation
 
 /// Which side a newly opened Note slides in from. Foundation-only and pure so `Tools/note-ios-test.swift` pins it.
 enum NoteSwitchMotion {
+    /// Match the Mac's resistance past the last note, capped at 12% of a page.
+    static func endStretch(distance: CGFloat, width: CGFloat) -> CGFloat {
+        guard distance > 0, width > 0 else { return 0 }
+        return 0.12 * width * distance / (0.35 * width + distance)
+    }
+
     /// Keep the end markers selected when the finger travels beyond the strip.
     static func markerIndex(x: CGFloat, width: CGFloat, count: Int, rightToLeft: Bool) -> Int? {
         guard width > 0, count > 0 else { return nil }

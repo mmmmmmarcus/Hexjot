@@ -8,6 +8,7 @@ struct NoteTextEditor: UIViewRepresentable {
     let tint: NoteTint?
     var background: NoteBackgroundStyle = .plain
     var paperColor: LinedPaperColor = .white
+    var trailingSpace: CGFloat = 0
     var active = true
     var readOnly = false
     var focusRequest = 0
@@ -25,12 +26,14 @@ struct NoteTextEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> NoteTextView {
         let textView = NoteTextView()
+        textView.setTrailingSpace(trailingSpace, direction: context.environment.layoutDirection)
         textView.text = text
         context.coordinator.attach(textView)
         return textView
     }
 
     func updateUIView(_ textView: NoteTextView, context: Context) {
+        textView.setTrailingSpace(trailingSpace, direction: context.environment.layoutDirection)
         context.coordinator.update(from: self)
     }
 
@@ -430,6 +433,15 @@ final class NoteTextView: UITextView {
 
     override var contentSize: CGSize {
         didSet { if contentSize != oldValue { setNeedsPaperUpdate() } }
+    }
+
+    /// Keep the same text width on every background while rules span the entire page.
+    func setTrailingSpace(_ space: CGFloat, direction: LayoutDirection) {
+        var inset = Self.baseInset
+        if direction == .rightToLeft { inset.left += space } else { inset.right += space }
+        guard textContainerInset != inset else { return }
+        textContainerInset = inset
+        setNeedsPaperUpdate()
     }
 
     func setPaperRule(_ color: UIColor?) {

@@ -218,6 +218,12 @@ struct NoteIOSTests {
         check("pulling toward Settings keeps the first marker", 1,
               NoteSwitchMotion.emphasis(index: 0, position: -0.4))
 
+        check("the last note rests at zero", 0, NoteSwitchMotion.endStretch(distance: 0, width: 400))
+        check("a reverse drag has no end stretch", 0, NoteSwitchMotion.endStretch(distance: -50, width: 400))
+        check("a 35% drag moves the last note by 6%", 24, NoteSwitchMotion.endStretch(distance: 140, width: 400))
+        let longPull = NoteSwitchMotion.endStretch(distance: 4000, width: 400)
+        check("resistance limits long pulls to 12%", true, longPull > 24 && longPull < 48)
+
         check("Settings resists a half pull", CGFloat(0.4125),
               SettingsPull.progress(distance: 200, width: 400, exiting: false))
         check("a small flick cannot open Settings", false,

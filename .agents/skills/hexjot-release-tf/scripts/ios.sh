@@ -4,6 +4,10 @@ umask 077
 fail() { echo "$*" >&2; exit 1; }
 usage='ios.sh check | archive VERSION BUILD | verify VERSION BUILD ARCHIVE | upload VERSION BUILD'
 here="$(cd "$(dirname "$0")" && pwd)"
+# Internal.plist uploads a build for internal TestFlight only. HEXJOT_EXPORT=AppStore uploads one
+# that can also go to external testers and App Review.
+options="$here/${HEXJOT_EXPORT:-Internal}.plist"
+[[ -f "$options" ]] || { echo "No export options at $options" >&2; exit 1; }
 mode=${1:-}
 version=${2:-}
 build=${3:-}
@@ -57,7 +61,7 @@ sha=$(git rev-parse HEAD)
 git status --short --branch
 echo "HEAD $sha"
 if [[ "$mode" == check ]]; then
-  plutil -lint iOS/Info.plist iOS/HexjotMobile.entitlements "$here/Internal.plist"
+  plutil -lint iOS/Info.plist iOS/HexjotMobile.entitlements "$here/Internal.plist" "$here/AppStore.plist"
   exit 0
 fi
 branch=$(git symbolic-ref --short HEAD) || fail "Detached HEAD"
@@ -87,6 +91,6 @@ else
   verify "$a"
   mkdir "$d/upload-attempt" || fail "Inspect App Store Connect and upload.log before retrying"
   xcodebuild -exportArchive -archivePath "$a" -exportPath "$d/export" \
-    -exportOptionsPlist "$here/Internal.plist" -allowProvisioningUpdates >"$d/upload.log" 2>&1 || fail "Check $d/upload.log and Apple status before retrying"
+    -exportOptionsPlist "$options" -allowProvisioningUpdates >"$d/upload.log" 2>&1 || fail "Check $d/upload.log and Apple status before retrying"
   echo "Check processing and tester availability in App Store Connect"
 fi

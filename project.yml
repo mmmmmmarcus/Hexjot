@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.5"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "13"
     DEVELOPMENT_TEAM: Q9MD524YL5
 targets:
   Hexjot:
@@ -27,8 +27,33 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.hexjot
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Mac/Hexjot.entitlements
+  # The Mac App Store build. It shares the iOS bundle identifier so one App Store record sells
+  # both platforms, runs in the App Sandbox and leaves out the GitHub update check.
+  HexjotAppStore:
+    type: application
+    platform: macOS
+    sources:
+      - Shared
+      - path: Mac
+        excludes: [AppIcon.icon, UpdateChecker.swift]
+      - path: Mac/AppIcon.icon
+        type: file
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Hexjot
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcusfei.hexjot.ios
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APP_STORE
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Mac/HexjotAppStore.entitlements
   HexjotMobile:
     type: application
     platform: iOS

@@ -12,11 +12,13 @@ struct HexjotApp: App {
                     Button("Settings…") { workspace.show(settings: true) }
                         .keyboardShortcut(",", modifiers: .command)
                 }
+                #if !APP_STORE
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") {
                         Task { await workspace.updates.checkFromMenu() }
                     }
                 }
+                #endif
                 CommandGroup(replacing: .newItem) {
                     Button("Show Notes") { workspace.show() }.keyboardShortcut("0")
                 }
@@ -47,11 +49,16 @@ final class Workspace: NSObject, NSApplicationDelegate {
     let store: NoteStore
     lazy var sync = NoteCloudSyncManager(store: store)
     let hotKeys = HotKeyCenter()
+    // The App Store delivers its own updates, and the sandbox keeps Jotter's files out of reach.
+    #if !APP_STORE
     let updates = UpdateChecker()
+    #endif
 
     override init() {
+        #if !APP_STORE
         // Before the store opens, so it reads the Notes carried over from Jotter.
         JotterRenameMigration.run()
+        #endif
         store = NoteStore()
         super.init()
     }
@@ -66,7 +73,9 @@ final class Workspace: NSObject, NSApplicationDelegate {
             if let window = self.window, window.isVisible { window.close() } else { self.show() }
         }
         hotKeys.start()
+        #if !APP_STORE
         updates.checkIfDue()
+        #endif
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -89,7 +98,7 @@ final class Workspace: NSObject, NSApplicationDelegate {
                                  backing: .buffered, defer: false)
             presentation.resizeForHistory = { [weak panel] open in panel?.resizeForHistory(open) ?? .zero }
             let view = NoteView(store: store, presentation: presentation, swipes: panel.swipes,
-                                settings: SettingsView(hotKeys: hotKeys, sync: sync, updates: updates, store: store) { [presentation] in
+                                settings: SettingsView(hotKeys: hotKeys, sync: sync, store: store) { [presentation] in
                                     presentation.showingSettings = false
                                 }) {
                 [weak self] in self?.window?.close()

@@ -101,6 +101,17 @@ cmp "$dmg" "$download/Hexjot-$V.dmg"
 
 续发时若本地原件缺失，核对远端资产摘要与已记录的发布摘要，并对下载件复查签名、公证和 Gatekeeper。缺少可核验的原始摘要时如实注明。
 
-## 6. 双端交付报告
+## 6. App Store 送审
+
+仅在用户要求上架或提交审核时执行。iPhone、iPad 和 Mac 共用一条 App 记录（Apple ID 6850652286，通用购买），Mac App Store 版因此与 iOS 同为 com.marcusfei.hexjot.ios。它由目标 HexjotAppStore 构建，启用 App Sandbox，不含 GitHub 更新检查，与 Developer ID 的 DMG 版（com.marcusfei.hexjot）是两个独立的 App，DMG 渠道照常发布。
+
+- 内部 TestFlight 构建不能送审。用 `HEXJOT_EXPORT=AppStore "$S/scripts/ios.sh" upload "$V" "$B"` 上传可送审的 iOS 构建，用 `"$S/scripts/mac-appstore.sh" archive "$V" "$B"` 和 `upload` 处理 Mac。两端构建号按平台各自递增，版本号须与后台版本页一致。Mac 归档不能在 `umask 077` 下生成，Apple 会拒收仅所有者可读的安装包。
+- 上传前在本机运行一次归档内的沙盒版 Hexjot.app，确认能启动、窗口出现且日志里没有与功能相关的 sandbox deny。它会以新设备身份接入 iCloud，不要在启用同步的实例里写入演示数据。
+- 商店截图用演示数据拍摄：iPhone 6.9 英寸 1320×2868、iPad 13 英寸 2064×2752、Mac 2880×1800。拍 Mac 截图时不启动同步，六页笔记的 ID 在所有设备上相同，带同步的演示数据会覆盖真实笔记。
+- 隐私政策和支持页面在 gh-pages 分支（https://mmmmmmarcus.github.io/Hexjot/），App 内设置页有隐私政策入口。功能涉及权限或联网的变化时同步更新页面、审核备注和隐私标签。当前隐私标签为“未收集数据”。
+- 在 App Store Connect 核对两个平台的版本页：描述、关键词、截图、构建、审核联系人和备注、年龄分级、分类、价格与销售范围。中国大陆需要 App 备案号，欧盟 27 国需要先声明 DSA 经营者身份，未具备时如实报告这些地区未上架。
+- 每个平台各建一个审核提交。提交前列出仍缺的必填项，提交后记录提交 ID、状态和后台链接。操作完成后保留 App Store Connect 登录状态。
+
+## 7. 双端交付报告
 
 给出远端提交链接和 SHA、服务端更新或无需变更的依据、测试结果、iOS 版本与构建号、Apple 状态、测试组及可安装证据。另列 Mac 版本、签名和公证结果、Gatekeeper、DMG SHA-256、GitHub Release 与直接下载链接、回下载验证结果。任一端仍在处理或失败时分开标明状态、阻塞原因和续发位置。仅在两端都已验证后报告完整发布成功。

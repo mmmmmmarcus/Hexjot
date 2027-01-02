@@ -232,6 +232,18 @@ struct NoteIOSTests {
               SettingsPull.commits(distance: 190, predicted: 200, width: 400, exiting: false))
         check("the shorter gesture can return to notes", true,
               SettingsPull.commits(distance: 90, predicted: 120, width: 400, exiting: true))
+        func preview(_ current: Int, _ pull: CGFloat) -> Bool {
+            GlassVisibility.needsPreview(current: current, pull: pull, count: 6) { [false, true, true, false, false, false][$0] }
+        }
+        check("plain page leaves the camera off", false, preview(0, 0))
+        check("start when pulling a glass page into view", true, preview(0, -0.1))
+        check("keep preview while dragging away", true, preview(1, 0.9))
+        check("adjacent glass pages share the preview", true, preview(2, 0.5))
+        check("keep preview when reversing a drag", true, preview(3, 0.2))
+        check("cancelled pull no longer needs the camera", false, preview(3, 0))
+        check("settings never wraps to the last note", false, preview(-1, 0.2))
+        check("overscroll never looks past the last note", false, preview(5, -0.2))
+
         let modes = [
             CameraPreviewMode(pixels: 320 * 240, minimumFPS: 1, maximumFPS: 30),
             CameraPreviewMode(pixels: 1920 * 1080, minimumFPS: 1, maximumFPS: 240),

@@ -1,3 +1,18 @@
+import Foundation
+
+/// An interactive drag exposes at most the current page and one neighbour.
+/// Settings occupies index -1. Never wrap camera access across either edge.
+enum GlassVisibility {
+    static func needsPreview(current: Int, pull: CGFloat, count: Int, isGlass: (Int) -> Bool) -> Bool {
+        func visible(_ index: Int) -> Bool {
+            index >= 0 && index < count && isGlass(index)
+        }
+        if visible(current) { return true }
+        guard pull != 0 else { return false }
+        return visible(current + (pull < 0 ? 1 : -1))
+    }
+}
+
 /// Rank rear camera formats by usable frame rate, then by processing cost.
 struct CameraPreviewMode {
     let pixels: Int

@@ -68,6 +68,9 @@ struct NotesRootView: View {
             let sign: CGFloat = direction == .leftToRight ? 1 : -1
             let current = isShowingSettings ? -1 : index
             let position = CGFloat(current) - pull
+            let glassVisible = GlassVisibility.needsPreview(current: current, pull: pull, count: store.notes.count) {
+                store.surface(for: store.notes[$0]).appearance.background == .frosted
+            }
             ZStack {
                 MobileSettingsView(sync: sync) { isShowingSettings = false }
                     .frame(width: bounds.size.width)
@@ -93,6 +96,11 @@ struct NotesRootView: View {
             .contentShape(Rectangle())
             .animation(reduceMotion ? .linear(duration: 0.14) : .snappy(duration: 0.32), value: current)
             .animation(pull == 0 ? .snappy(duration: 0.28) : nil, value: pull)
+            // Keep the preview outside the page offsets and their animation transactions.
+            .background {
+                GlassBackdrop(visible: glassVisible, enabled: !showingHistory && !isSearching && !isShowingSettings)
+                    .ignoresSafeArea()
+            }
             .gesture(PagePan(width: width, sign: sign, current: current, last: store.notes.count - 1,
                              progress: $pull, endStretch: $endStretch, turn: turn))
             .accessibilityScrollAction { edge in
@@ -113,7 +121,7 @@ struct NotesRootView: View {
                 SyncBanner(sync: sync, showSync: { open(.settings) })
             }
             .background {
-                NoteSurface(surface: surface, livePage: active && !isSearching ? note.id : nil)
+                NoteSurface(surface: surface, usesGlassBackdrop: true)
                     .ignoresSafeArea()
             }
             .environment(\.colorScheme, surface.tint == .black ? .dark : systemScheme)
@@ -279,8 +287,7 @@ private struct MobileNotePage: View {
 
 private struct NoteSurface: View {
     let surface: (appearance: NoteAppearance, tint: NoteTint?)
-    var livePage: UUID? = nil
-    @Environment(\.scenePhase) private var scene
+    var usesGlassBackdrop = false
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -291,12 +298,11 @@ private struct NoteSurface: View {
         let accent = tint.map { Color(uiColor: NotesTheme.Colors.tintAccent($0)) }
         ZStack {
             if style == .frosted {
-                Color(white: 0.19)
-                if let livePage, !reduceTransparency, scene == .active,
-                   AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
-                    CameraPreview().id(livePage).accessibilityHidden(true)
+                // History thumbnails never expose the camera.
+                if !usesGlassBackdrop {
+                    Color(white: 0.19)
+                    FrostedWash()
                 }
-                FrostedWash()
             } else if style == .linedPaper {
                 LinedPaperFill(color: appearance.linedPaperColor ?? .white)
                     .overlay(alignment: .leading) {
@@ -494,14 +500,51 @@ private struct MobileHistory: View {
     }
 }
 
+/// A single stationary, darkened preview behind the opaque pages. Keep it alive
+/// during the outgoing spring, including a cancelled drag back to a plain note.
+private struct GlassBackdrop: View {
+    let visible: Bool
+    let enabled: Bool
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var holdingPreview = false
+    private enum Phase { case visible, leaving, disabled }
+
+    var body: some View {
+        let allowed = enabled && scene == .active && !reduceTransparency
+        let phase: Phase = allowed ? (visible ? .visible : .leaving) : .disabled
+        ZStack {
+            Color(white: 0.19)
+            if allowed && (visible || holdingPreview) && AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+                CameraPreview().transition(.identity)
+            }
+            FrostedWash()
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .transaction { $0.animation = nil }
+        .task(id: phase) {
+            if phase == .visible {
+                holdingPreview = true
+            } else {
+                if phase == .leaving && holdingPreview {
+                    do { try await Task.sleep(for: .milliseconds(400)) }
+                    catch { return }
+                }
+                holdingPreview = false
+            }
+        }
+    }
+}
+
 // The capture graph has a preview layer only, no audio input or recording output.
 // All session mutations run in order, including a stop during startup.
 private final class GlassSession: @unchecked Sendable {
     let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "Hexjot.GlassPreview", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "Hexjot.GlassPreview", qos: .userInitiated)
 
     func start(_ camera: AVCaptureDevice, displayFPS: Int, onStarted: @escaping @MainActor @Sendable () -> Void) {
-        queue.async { [self] in
+        Self.queue.async { [self] in
             guard let input = try? AVCaptureDeviceInput(device: camera), session.canAddInput(input) else { return }
             session.beginConfiguration()
             if session.canSetSessionPreset(.vga640x480) { session.sessionPreset = .vga640x480 }
@@ -537,7 +580,7 @@ private final class GlassSession: @unchecked Sendable {
     }
 
     func stop() {
-        queue.async { [self] in session.stopRunning() }
+        Self.queue.async { [self] in session.stopRunning() }
     }
 }
 
@@ -545,6 +588,8 @@ private struct CameraPreview: UIViewRepresentable {
     final class Surface: UIView {
         let capture = GlassSession()
         let preview = AVCaptureVideoPreviewLayer()
+        let cover = UIView()
+        var readiness: NSKeyValueObservation?
         var rotation: AVCaptureDevice.RotationCoordinator?
         var observation: NSKeyValueObservation?
         var pendingCamera: AVCaptureDevice?
@@ -560,19 +605,24 @@ private struct CameraPreview: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             preview.frame = bounds
+            CATransaction.commit()
             orient()
         }
 
         func orient() {
             guard let angle = rotation?.videoRotationAngleForHorizonLevelPreview,
-                  let connection = preview.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+                  let connection = preview.connection, connection.videoRotationAngle != angle,
+                  connection.isVideoRotationAngleSupported(angle) else { return }
             connection.videoRotationAngle = angle
         }
     }
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
+        view.clipsToBounds = true
         guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return view }
         view.preview.session = view.capture.session
         view.preview.videoGravity = .resizeAspectFill
@@ -581,6 +631,23 @@ private struct CameraPreview: UIViewRepresentable {
         blur.frame = view.bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(blur)
+        // Fade the opaque cover only. The blur must stay fully opaque even on the first frame.
+        view.cover.backgroundColor = UIColor(white: 0.19, alpha: 1)
+        view.cover.frame = view.bounds
+        view.cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(view.cover)
+        view.readiness = view.preview.observe(\.isPreviewing, options: [.new]) { [weak view] _, _ in
+            Task { @MainActor in
+                guard let view else { return }
+                view.cover.layer.removeAllAnimations()
+                if view.preview.isPreviewing {
+                    view.orient()
+                    UIView.animate(withDuration: 0.18) { view.cover.alpha = 0 }
+                } else {
+                    view.cover.alpha = 1
+                }
+            }
+        }
         view.rotation = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: view.preview)
         view.observation = view.rotation?.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak view] _, _ in
             Task { @MainActor in view?.orient() }
@@ -589,7 +656,7 @@ private struct CameraPreview: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: Surface, context: Context) { view.orient() }
+    func updateUIView(_ view: Surface, context: Context) {}
     static func dismantleUIView(_ view: Surface, coordinator: ()) { view.capture.stop() }
 }
 
